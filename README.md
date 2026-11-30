@@ -2,6 +2,12 @@
 
 进入[公开工作台](https://nature-q.github.io/byline-atlas/)。可直接查看[钟志豪的论文署名卡](https://nature-q.github.io/byline-atlas/zhong.html)及[学者画像](https://nature-q.github.io/byline-atlas/#zhong)。
 
+## 按姓名查学者
+
+[用 Ning Kang 查找同名作者](https://byline-atlas-cn-r8m4.funcord8.chatgpt.site/?q=Ning%20Kang#search) · [直接看公共卫生方向的 Ning Kang](https://byline-atlas-cn-r8m4.funcord8.chatgpt.site/#ning)
+
+在首页输入姓名或粘贴 Google Scholar 主页，点选单位、方向和来源符合的人即可浏览论文。相同英文名、相同机构可能对应不同作者，候选人卡片保留数据库标识和原始出处。打开档案后可继续补查，公开书目快照标明取数日期。
+
 ## 科研能力分析与检索覆盖
 
 [查看钟志豪的贡献、期刊层次和合作证据](https://byline-atlas-cn-r8m4.funcord8.chatgpt.site/#zhong) · [查看何恺明的计算机视觉会议书目](https://byline-atlas-cn-r8m4.funcord8.chatgpt.site/#he)

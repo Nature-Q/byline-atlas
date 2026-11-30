@@ -121,9 +121,31 @@ async function chat(req,env,ui,path){
   }catch{return status(502,{error:'provider_unavailable'});}
   finally{clearTimeout(timer);}
 }
-export function createWorker(assets,ui){
+async function directorySearch(req,api) {
+  if(req.method!=='GET')return status(405,{error:'请使用 GET 请求。'},{Allow:'GET'});
+  if(!api)return status(503,{error:'目录服务尚未配置。'});
+  const u=new URL(req.url),source=u.searchParams.get('source'),q=(u.searchParams.get('q')||'').normalize('NFKC').trim().replace(/\s+/g,' ');
+  if(source==='scholar'?!/^[\w-]{12}$/.test(q):!api.sources.includes(source)||!api.validName(q))return status(400,{error:'来源或姓名无效。'});
+  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),source==='scholar'?9500:6500);
+  const cacheKey=new Request(u.origin+'/api/directory?'+new URLSearchParams({source,q})),cache=globalThis.caches?.default;
+  try{
+    if(cache){const prior=await cache.match(cacheKey);if(prior)return prior;}
+    const candidates=await api.sourceQuery(source,q,{signal:abort.signal,fetcher:async(target,init)=>{
+      const upstream=await fetch(target,init);
+      if(!upstream.ok||upstream.status===202)return upstream;
+      // Directory parsers consume a bounded public response only. No upstream cookie/header is forwarded.
+      return new Response(await boundedText(upstream.body,3_500_000),{status:200,headers:{'Content-Type':upstream.headers.get('Content-Type')||'application/json'}});
+    }});
+    const out=status(200,{candidates,asOf:new Date().toISOString()},{'Cache-Control':'public, max-age=300'});
+    if(cache){try{await cache.put(cacheKey,out.clone());}catch{}}
+    return out;
+  }catch(e){return status(502,{error:abort.signal.aborted?'目录来源超时，请稍后重试。':String(e.message||'来源未能响应。').slice(0,180)});}
+  finally{clearTimeout(timer);}
+}
+export function createWorker(assets,ui,directory){
   return {async fetch(req,env={}){
     const pathname=new URL(req.url).pathname.replace(/^\/byline-atlas(?=\/|$)/,'')||'/';
+    if(pathname==='/api/directory')return directorySearch(req,directory);
     if(pathname==='/api/scholar')return scholar(req);
     if(pathname.startsWith('/api/ai/'))return chat(req,env,ui,pathname);
     if(!['GET','HEAD'].includes(req.method))return status(405,{error:'method'},{Allow:'GET, HEAD'});
@@ -132,7 +154,7 @@ export function createWorker(assets,ui){
     let body=asset.body;
     if(asset.binary)body=Uint8Array.from(atob(body),c=>c.charCodeAt(0));
     if(asset.type.startsWith('text/html')){
-      const config={authenticatedRelay:true,platformAuth:true,scholarRelay:true,signInPath:'/signin-with-chatgpt',signOutPath:'/signout-with-chatgpt',
+      const config={authenticatedRelay:true,platformAuth:true,scholarRelay:true,directoryRelay:Boolean(directory),signInPath:'/signin-with-chatgpt',signOutPath:'/signout-with-chatgpt',
         relayProviders:providers,operatorProviders:env.DB?providers.filter(p=>Boolean(credentials(env,p))):[],allowRelayKey:true};
       body=body.replace('</head>','<script>window.AtlasAIConfig='+JSON.stringify(config)+'</script></head>');
     }

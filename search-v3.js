@@ -7,17 +7,19 @@
   const link = (url,label) => http(url) ? `<a href="${esc(http(url))}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>` : esc(label);
   const date = () => new Date().toISOString().slice(0,10);
   const engine = () => window.AtlasFederation;
-  const statusNames = {ok:"已读取",partial:"部分读取",error:"请求失败",unavailable:"当前不可用",imported:"已导入",manual:"等待补充"};
+  const statusNames = {loading:"读取中",ok:"已读取",partial:"部分读取",error:"请求失败",unavailable:"当前不可用",imported:"已导入",manual:"等待补充"};
   let draft = null, query = "", unit = "", year = "", candidates = [], searching = false, loading = false, notice = "", error = false, run = 0;
   let filter = "all", page = 0, reviewRow = null, attachMode = false, proposed = null, latestMount = null;
   let liveReading = false;
+  let directorySources=[], searchController=null, paperController=null, lastSharedQuery="";
+  let searchingForNew=false;
   let scholarUrl = "", relayUrl = window.AtlasScholarConfig?.relayUrl || "", importText = "", scholarBusy = false, submittedName="", aiPrompt="";
   const directory = name => "https://scholar.google.com/citations?hl=zh-CN&view_op=search_authors&mauthors="+encodeURIComponent(name);
   const hosted = () => Boolean(window.AtlasAIConfig?.platformAuth) && window.AtlasAIConfig.scholarRelay!==false;
   const cloudURL="https://byline-atlas-cn-r8m4.funcord8.chatgpt.site/#search";
   const scholarAPI = () => window.AtlasScholarLive;
   const scholarTypes = ".bib,.bibtex,.csv,.txt,.html,.htm";
-  function scholarId(value){try{return scholarAPI().profileId(value);}catch{return "";}}
+  function scholarId(value){try{return scholarAPI().profileId(String(value||"").trim().replace(/\\&/g,"&").replace(/&amp;/gi,"&").replace(/^scholar\.google\./i,"https://scholar.google."));}catch{return "";}}
   function boundScholar(d){return d?.scholarProfileId || scholarId(d?.scholarLive?.url) || "";}
   function emptyDraft(c,y) {
     return {kind:"federated",mode:"author",candidate:c,name:c.name,affiliation:c.affiliation || c.affiliationHint || "",liveYear:y,
@@ -32,36 +34,86 @@
   }
   function allCoverage() {
     const rows = (draft?.providers || []).flatMap(p=>p.coverage.map(c=>({...c,target:p.candidate.name})));
+    if(draft?.snapshotCoverage)rows.unshift(draft.snapshotCoverage);
     if (draft?.scholarImports?.length) rows.unshift({source:"Google Scholar · 导入",status:"imported",scanned:draft.scholarImports.reduce((s,i)=>s+i.count,0),message:draft.scholarImports.map(i=>i.name+(i.hasMore===true?"（该页仍可展开更多）":"")).join("、")+"。计数按文件内可见记录，可能只覆盖部分论文。"});
     if (draft?.scholarLive) {const s=draft.scholarLive;rows.unshift({source:"Google Scholar · 主页",status:s.nextStart!=null?"partial":"ok",scanned:s.count,more:s.nextStart!=null,message:s.url});}
-    if(draft && !draft.scholarImports.length && !draft.scholarLive) rows.unshift({source:"Google Scholar",status:"manual",scanned:0,message:"可导入公开作者主页网页、BibTeX 或 CSV，或通过已配置的服务读取主页。"});
+    if(draft && !draft.scholarImports.length && !draft.scholarLive && !rows.some(row=>/Google Scholar/i.test(row.source))) rows.unshift({source:"Google Scholar",status:"manual",scanned:0,message:"可导入公开作者主页网页、BibTeX 或 CSV，或通过已配置的服务读取主页。"});
     return rows;
   }
   function render() {
-    return `<section class="fs3" data-federated-search><header class="page-head"><div><h1>跨库学者检索</h1><p>从 Google Scholar 建立论文清单，再用其他来源核对署名、引用与单位。</p></div></header>
-    <section class="fs3-panel fs4-primary"><h2>从 Google Scholar 开始</h2>
+    return `<section class="fs3" data-federated-search><header class="page-head"><div><h1>查找学者</h1><p>输入姓名，用单位、研究方向和代表作识别同名学者，再打开论文清单。</p></div></header>
+    <section class="fs3-panel fs6-search"><form class="fs6-form" data-fs-form="find">
+      <label class="fs6-person">姓名或学者主页<input name="person" type="search" autocomplete="off" spellcheck="false" required maxlength="600" placeholder="例如 Ning Kang，也可以粘贴 Google Scholar 主页" value="${esc(query)}"></label>
+      <button class="solid" type="submit">查找学者</button>
+      <details class="fs6-options" ${unit||year?"open":""}><summary>按单位或发表年份缩小范围</summary><div>
+        <label>单位线索（选填）<input name="org" autocomplete="off" maxlength="200" placeholder="现任或曾任单位" value="${esc(unit)}"></label>
+        <label>发表年份（选填）<input name="year" type="number" min="1500" max="2099" placeholder="全部年份" value="${esc(year)}"></label>
+      </div></details></form></section>
+      <div data-fs-region="status" role="status" aria-live="polite"></div>
+      <div data-fs-region="candidates"></div><div data-fs-region="result"></div>
+      <div data-fs-region="local"></div><div data-fs-region="saved"></div>
+    <details class="fs3-panel fs6-import"><summary>导入 Google Scholar 书目或已保存的主页</summary>
     <form class="fs4-start" data-fs-form="start"><label>作者主页或 Scholar ID<input name="profile" maxlength="600" autocomplete="off" placeholder="scholar.google.com/citations?user=…"></label>
     <label>学者姓名<input name="scholarName" maxlength="200" placeholder="姓名可用于查找主页" value="${esc(query)}"></label>
     <div class="fs4-paths"><button class="solid" type="submit">打开 Scholar 档案</button><a data-fs-dir href="${directory(query)}" target="_blank" rel="noopener noreferrer">在 Scholar 查找作者 ↗</a></div>
     <label class="fs4-files">导入 Scholar 网页或书目（可多选）<input name="file" type="file" multiple accept="${scholarTypes}"></label></form>
     <p class="fs4-help">${hosted()?'<a href="/signin-with-chatgpt" target="_top">登录站点账户</a> 后打开 Scholar 档案，可使用自己的 SerpApi Key 在线读取。':link(cloudURL,"登录云端版并在线读取 Scholar 主页")}</p>
-    <p class="fs4-help">在公开作者主页点击「显示更多」直至所需论文全部展开，再用浏览器保存 HTML，能保留表中显示的逐篇被引次数。自己的主页也可导出 BibTeX 或 CSV。${link("https://scholar.google.com/intl/en-US/scholar/citations.html","Google 导出帮助")}</p></section>
-    <section class="fs3-panel"><h2>检索其他学术来源</h2><form class="fs3-form" data-fs-form="find">
-      <label>姓名或学术标识符<input name="person" autocomplete="off" required maxlength="220" placeholder="例如 Zhihao Zhong 或 ORCID" value="${esc(query)}"></label>
-      <label>单位线索（选填）<input name="org" autocomplete="off" maxlength="200" placeholder="现任或曾任单位" value="${esc(unit)}"></label>
-      <label>发表年份（选填）<input name="year" type="number" min="1500" max="2099" placeholder="全部年份" value="${esc(year)}"></label>
-      <button class="solid" type="submit">查找学者</button></form>
-      <div class="fs3-sources">OpenAlex · Europe PMC · Crossref · ORCID · DBLP · Semantic Scholar</div></section>
-      <details class="fs4-question"><summary>先记下想问 AI 的问题（选填）</summary><label>检索后想问什么<textarea name="aiPrompt" maxlength="1600" rows="2" placeholder="例如：哪几篇一作论文贡献了最多引用？">${esc(aiPrompt)}</textarea></label><p>问题暂存在当前页面，打开问答并确认发送后才会调用模型。</p></details><div data-fs-region="local"></div>
-      <div data-fs-region="saved"></div><div data-fs-region="status" role="status" aria-live="polite"></div>
-      <div data-fs-region="candidates"></div><div data-fs-region="result"></div></section>`;
+    <p class="fs4-help">在公开作者主页点击「显示更多」直至所需论文全部展开，再用浏览器保存 HTML，能保留表中显示的逐篇被引次数。自己的主页也可导出 BibTeX 或 CSV。${link("https://scholar.google.com/intl/en-US/scholar/citations.html","Google 导出帮助")}</p></details>
+      <details class="fs4-question"><summary>先记下想问 AI 的问题（选填）</summary><label>检索后想问什么<textarea name="aiPrompt" maxlength="1600" rows="2" placeholder="例如：哪几篇一作论文贡献了最多引用？">${esc(aiPrompt)}</textarea></label><p>打开问答并确认发送后才会调用模型。</p></details></section>`;
   }
   function active(root){return Boolean(root && latestMount===root && root.isConnected);}
   function tell(msg,bad=false){notice=msg;error=bad;}
+  const authorKey=c=>String(c.snapshotKey||c.scholarId&&"scholar/"+c.scholarId||c.provider+"/"+c.id);
+  const providerLabel={openalex:"OpenAlex",epmc:"Europe PMC",orcid:"ORCID",dblp:"DBLP",s2:"Semantic Scholar",bibliographic:"署名检索",scholar:"Google Scholar"};
+  function snapshotFor(c){
+    if(c.snapshotKey==="ning-main")return window.AtlasNingV6?.scope();
+    if(c.snapshotKey==="he-mit")return window.AtlasLibraryCaseV5?.scope();
+    if(c.snapshotKey==="zhong-cardiff" && window.AtlasZhong){
+      const z=window.AtlasZhong; return {name:z.name,affiliation:z.affiliation,candidate:c,records:structuredClone(z.records),source:z.source,note:z.note};
+    }
+    return c.snapshotKey?window.AtlasNamesakesV6?.scope(c):null;
+  }
+  function instantCandidates(raw,org){
+    const q=fullName(raw),id=scholarId(raw),matches=[];
+    const include=(scope,key,aliases)=>{
+      if(!scope)return;
+      const c=scope.candidate||{},sid=c.scholarId||scope.scholarProfileId||scholarId(scope.scholarUrl||"");
+      if(id?sid!==id:![scope.name,c.name,...(c.aliases||[]),...aliases].some(n=>n&&fullName(n)===q))return;
+      matches.push({...c,name:scope.name,affiliation:scope.affiliation||c.affiliation,scholarId:sid||"",profileUrl:c.profileUrl||scope.scholarUrl||c.url,
+        detail:c.detail||scope.note,snapshotKey:key,snapshotCount:scope.records?.length,sourceNames:c.sourceNames||[scope.source||providerLabel[c.provider]||"已核查书目"]});
+    };
+    const isNing=id==="lbW7-5sAAAAJ"||["ning kang","kang ning","康宁","康寧"].includes(q);
+    if(isNing)include(window.AtlasNingV6?.scope(),"ning-main",["Ning Kang","Kang Ning","康宁","康寧"]);
+    if(id==="DhtAFkwAAAAJ"||["kaiming he","he kaiming","何恺明","何愷明"].includes(q))include(window.AtlasLibraryCaseV5?.scope(),"he-mit",["He Kaiming","何恺明","何愷明"]);
+    if(!id&&["zhihao zhong","zhong zhihao","钟志豪","鍾志豪"].includes(q)&&window.AtlasZhong){
+      const z=window.AtlasZhong;matches.push({id:"zhong-cardiff",provider:"catalog",snapshotKey:"zhong-cardiff",name:z.name,affiliation:z.affiliation,affiliationHint:"Cardiff University",snapshotCount:z.records.length,sourceNames:["Cardiff 机构目录"]});
+    }
+    if(!id)matches.push(...(window.AtlasNamesakesV6?.search(raw,org)||[]));
+    return matches;
+  }
+  function appendCandidates(existing,incoming){
+    const keys=c=>[authorKey(c),c.scholarId&&"gs:"+c.scholarId,c.id&&c.provider&&c.provider+":"+c.id,orcid(c)&&"orcid:"+orcid(c),...Object.entries(c.providerIds||{}).filter(([,v])=>typeof v==="string"&&v).map(([k,v])=>k+":"+v.toLowerCase())].filter(Boolean);
+    for(const c of incoming||[]){
+      if(!c?.name||!c.id&&!c.snapshotKey)continue;
+      const ids=keys(c),idx=existing.findIndex(prior=>keys(prior).some(k=>ids.includes(k)));
+      if(idx<0)existing.push(c);
+      else {
+        const prior=existing[idx], richer=Object.fromEntries(Object.entries(c).filter(([,v])=>v!=null&&v!==""));
+        existing[idx]=prior.snapshotKey?{...richer,...prior,providerIds:{...richer.providerIds,...prior.providerIds}}:{...prior,...richer};
+      }
+    }
+    return existing;
+  }
   function candidateSection(){
     if (!candidates.length) return "";
-    const providers={openalex:"OpenAlex",epmc:"Europe PMC",orcid:"ORCID",dblp:"DBLP",s2:"Semantic Scholar",bibliographic:"署名检索"};
-    const button=(c,i)=>`<button type="button" class="fs3-candidate" data-fs-candidate="${i}"><span><b>${esc(c.name)}</b><small>${esc(c.affiliation || "单位待核")}</small></span><span>${esc((c.matchSources||[c.provider]).map(s=>providers[s]||s).filter(Boolean).join(" · "))}<small>${esc([orcid(c),c.detail||c.id].filter(Boolean).join(" · "))}</small></span></button>`;
+    const button=(c,i)=>{
+      const fields=Array.isArray(c.topics)?c.topics.filter(s=>typeof s==="string").slice(0,3):[];
+      const photo=http(c.photoUrl||c.photo),initials=c.name.split(/\s+/).map(k=>[...k][0]).slice(0,2).join("").toUpperCase();
+      const sources=c.sourceNames||c.matchSources||[c.provider], affiliation=c.affiliation||c.affiliationHint;
+      const sample=c.sampleTitle||c.sampleRecords?.[0]?.title;
+      const extra=Number.isFinite(c.snapshotCount)?c.snapshotCount+" 条可直接查看":Number.isFinite(c.paperCount)?c.paperCount+" 条来源记录":"";
+      return `<button type="button" class="fs3-candidate fs6-card" data-fs-candidate="${i}" aria-label="${esc([c.name,affiliation,extra].filter(Boolean).join(" · "))}"><span class="fs6-avatar" aria-hidden="true">${esc(initials)}${photo?`<img alt="" loading="lazy" referrerpolicy="no-referrer" src="${esc(photo)}">`:""}</span><span class="fs6-id"><b>${esc(c.name)}</b><span>${esc(affiliation||"来源未提供单位")}</span>${fields.length?`<small>${esc(fields.join(" · "))}</small>`:""}${sample?`<small>论文 · ${esc(sample)}</small>`:""}<small>${esc([...sources.map(s=>providerLabel[s]||s),orcid(c)||(!affiliation&&!sample?c.id:""),extra].filter(Boolean).join(" · "))}</small></span><span class="fs6-pick">${attachMode?"选择档案":"查看论文"}</span></button>`;
+    };
     return `<section class="fs3-panel"><h2>${attachMode?"选择同一人的另一份档案":"选择学者档案"}</h2><div class="fs3-candidates">${candidates.slice(0,8).map(button).join("")}</div>
       ${candidates.length>8?`<details><summary>其余 ${candidates.length-8} 位候选</summary><div class="fs3-candidates">${candidates.slice(8).map((c,i)=>button(c,i+8)).join("")}</div></details>`:""}
       ${proposed?`<form data-fs-form="attach" class="fs3-proof"><b>补充归属到 ${esc(draft.name)}</b><p>候选档案：${esc(proposed.name)} · ${esc(proposed.id || "")}。系统将用逐篇 ORCID 或与已核实论文重复出现的合作者核对新增论文。其余归属保留待核。</p><label>同人依据或经历说明<input name="reason" required maxlength="400" placeholder="例如两份档案共同引用的院系主页"></label><button class="outline" type="submit">确认加入候选论文</button></form>`:""}
@@ -70,7 +122,7 @@
   function coverageView(){
     const coverage=allCoverage();
     if(!coverage.length) return "";
-    return `<details class="fs3-cover" open><summary>来源覆盖范围</summary><div class="fs3-scroll"><table><thead><tr><th>来源</th><th>已读取</th><th>来源命中</th><th>状态与说明</th></tr></thead><tbody>${coverage.map(c=>`<tr><td>${esc(c.source)}${draft.providers.length>1 && c.target?`<small>${esc(c.target)}</small>`:""}</td><td>${esc(c.scanned??"—")}</td><td>${esc(c.hits??"—")}</td><td>${esc(statusNames[c.status]||c.status)}${c.message?`<small>${esc(c.message)}</small>`:""}</td></tr>`).join("")}</tbody></table></div></details>`;
+    return `<details class="fs3-cover"><summary>来源覆盖范围</summary><div class="fs3-scroll"><table><thead><tr><th>来源</th><th>已读取</th><th>来源命中</th><th>状态与说明</th></tr></thead><tbody>${coverage.map(c=>`<tr><td>${esc(c.source)}${draft.providers.length>1 && c.target?`<small>${esc(c.target)}</small>`:""}</td><td>${esc(c.scanned??"—")}</td><td>${esc(c.hits??"—")}</td><td>${esc(statusNames[c.status]||c.status)}${c.message?`<small>${esc(c.message)}</small>`:""}${c.fetchedAt?`<small>读取时间 · ${esc(new Date(c.fetchedAt).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"}))}（北京时间）</small>`:""}</td></tr>`).join("")}</tbody></table></div></details>`;
   }
   function recordStatus(r){return r.excluded?"已排除":r.identityPending?"待核":r.identityBasis==="repeated-coauthors"?"已交叉核实":"已计入";}
   function resolve(d){d.records=engine().resolveIdentity?.(d.records,d.candidate)||d.records;}
@@ -102,7 +154,7 @@
       const witnesses=(r.identityAnchors||[]).map((p,i)=>link(p.url,"已核实合著论文 "+(i+1))).join(" · ");
       return `<tr><td>${link(r.url,r.title)}<small>${links||esc(src)}</small>${r.conflicts?.length?`<small>跨库字段有差异，需对照来源</small>`:""}</td><td>${esc(r.year||"—")}</td><td><button class="fs3-inline" data-fs-review="${idx}">${recordStatus(r)}</button></td></tr>
       ${idx===reviewRow?`<tr><td colspan="3"><form class="fs3-proof" data-fs-form="review"><p>${esc(r.identityEvidence||r.evidence||"请对照原文署名、ORCID 或作者主页确认身份。")}</p>${witnesses?`<p>${witnesses}</p>`:""}<label>身份判定<select name="decision"><option value="yes">计入本人论文</option><option value="pending" ${r.identityPending?"selected":""}>保留待核</option><option value="no" ${r.excluded?"selected":""}>排除该论文</option></select></label><label>证据链接<input type="url" name="url" value="${esc(http(r.identityEvidenceUrl)||http(r.url))}" required></label><label>核查说明<input name="note" required maxlength="450" value="${esc(r.review?.note||"")}" placeholder="记录原文、主页或标识符匹配的依据"></label><button type="submit" class="outline">保存判定</button></form></td></tr>`:""}`;
-    }).join("")}</tbody></table></div><div class="fs3-pager"><button class="outline" data-fs-action="prev" ${page===0?"disabled":""}>上一页</button><span>${page+1} / ${Math.ceil(rows.length/size)}</span><button class="outline" data-fs-action="next" ${(page+1)*size>=rows.length?"disabled":""}>下一页</button></div>`:"<p>此状态下没有论文。</p>"}`;
+    }).join("")}</tbody></table></div><div class="fs3-pager"><button class="outline" data-fs-action="prev" ${page===0?"disabled":""}>上一页</button><span>${page+1} / ${Math.ceil(rows.length/size)}</span><button class="outline" data-fs-action="next" ${(page+1)*size>=rows.length?"disabled":""}>下一页</button></div>`:loading?"<p>正在读取论文，各来源返回后会陆续列出。</p>":"<p>当前筛选范围内尚无论文。</p>"}`;
   }
   function scholarView(){
     const live=draft.scholarLive;
@@ -111,7 +163,7 @@
     const access=host?'<label>个人 SerpApi Key<input type="password" name="scholarKey" required autocomplete="off" spellcheck="false" placeholder="仅本次使用"></label><p><a href="/signin-with-chatgpt" target="_top">登录站点账户</a>。本次密钥仅发往本站服务端，供其调用 SerpApi。</p>':'<label>Scholar 服务地址<input type="url" required name="relay" placeholder="http://127.0.0.1:8791/scholar" value="'+esc(relayUrl)+'"></label>';
     const relay=window.AtlasScholarLive?`<details class="fs3-cover" ${host?"open":""}><summary>${host?"通过站点账户读取公开主页":"在线读取公开主页"}</summary><form class="fs3-proof" data-fs-form="scholar"><label>Scholar 作者主页或 ID<input required name="scholar" value="${esc(scholarUrl)}"></label>${access}<label>本次最多读取页数<select name="pageLimit"><option value="1">1 页</option><option value="5">5 页</option><option value="20">20 页</option></select></label><p>每页最多 100 条。检测到末页会提前停止，实际请求的页数消耗服务配额。${host?"":link("https://github.com/Nature-Q/byline-atlas/tree/main/server/scholar-relay","配置服务")}</p><label><input type="checkbox" required> 已核对主页并同意本次在线读取</label><button type="submit" class="outline">${live && live.nextStart!=null?"读取下一批 Scholar 论文":"读取 Scholar 论文"}</button></form></details>`:"";
     const linked=boundScholar(draft);
-    return `<details class="fs3-cover" data-fs-scholar open><summary>Google Scholar 论文与引用</summary><p>${linked?link(scholarAPI().canonicalProfile(linked),"打开已关联的 Scholar 主页"):link(directory(person),"在 Google Scholar 查找此人")} · 支持同时导入多份文件。合并匹配的记录后保留每个来源的引用数。</p>${host?relay:""}
+    return `<details class="fs3-cover" data-fs-scholar ${draft.records.length?"":"open"}><summary>Google Scholar 论文与引用</summary><p>${linked?link(scholarAPI().canonicalProfile(linked),"打开已关联的 Scholar 主页"):link(directory(person),"在 Google Scholar 查找此人")} · 支持同时导入多份文件。合并匹配的记录后保留每个来源的引用数。</p>${host?relay:""}
     <form data-fs-form="import" class="fs3-proof"><label>已保存的 Scholar 主页或书目<input name="file" multiple type="file" accept="${scholarTypes}"></label><label>或粘贴 BibTeX / CSV<textarea rows="3" name="bib" maxlength="12000000" placeholder="@article{…}">${esc(importText)}</textarea></label><button type="submit" class="outline">合并书目到此人</button></form>${host?"":relay}</details>`;
   }
   function enrichmentView(){
@@ -120,13 +172,19 @@
     return `<div class="fs4-enrich"><h3>补齐引用与作者署名</h3><p>将最多 20 篇导入论文的 DOI（缺少时使用题名和年份）发往 Crossref 和 OpenAlex，保留匹配来源。</p><button class="outline" data-fs-action="enrich">核对下一批书目</button> ${attempted?'<button class="fs3-inline" data-fs-action="enrich-retry">重新核对已尝试的记录</button>':""}</div>`;
   }
   function results(){
-    if(!draft)return "";
+    if(!draft || searchingForNew && !attachMode)return "";
     const included=draft.records.filter(r=>!r.excluded&&!r.identityPending).length;
     const pending=draft.records.filter(r=>!r.excluded&&r.identityPending).length;
     return `<section class="fs3-panel"><div class="fs3-rowhead"><div><small>当前学者</small><h2>${esc(draft.name)}</h2>${esc(draft.affiliation)}${draft.liveYear?" · "+esc(draft.liveYear)+" 年":""}</div><button class="solid" data-fs-action="open" ${draft.records.length?"":"disabled"}>查看学者画像</button></div>
     <div class="fs3-numbers"><div><strong>${draft.records.length}</strong><span>去重后记录</span></div><div><strong>${included}</strong><span>计入统计</span></div><div><strong>${pending}</strong><span>身份待核</span></div></div>
-    ${profileLinks(draft.candidate)}${scholarView()}${coverageView()}<div class="fs3-actions">${draft.providers.map((p,i)=>p.nextCursor||p.failed||p.coverage.some(c=>c.status==="error")?`<button class="outline" data-fs-more="${i}" ${loading?"disabled":""}>${p.nextCursor?"继续读取下一批":"重新请求来源"}${draft.providers.length>1?" · "+esc(p.candidate.name):""}</button>`:"").join("")}<button class="outline" data-fs-action="alias" ${loading?"disabled":""}>补充同一人的其他署名或档案</button></div>
-    ${enrichmentView()}${batchPanel()}${rowsView()}<div class="fs4-model"><button class="outline" data-fs-action="ask" ${!draft.records.length?"disabled":""}>用这份档案进行 AI 问答</button></div></section>`;
+    ${profileLinks(draft.candidate)}${draft.selectionSource?'<p class="fs6-source">'+esc(draft.selectionSource)+'</p>':""}${rowsView()}${coverageView()}<div class="fs3-actions">${draft.providers.map((p,i)=>{
+      const suffix=draft.providers.length>1?" · "+esc(p.candidate.name):"";
+      const more=p.nextCursor||p.failed||p.coverage.some(c=>c.status==="error");
+      return (more?`<button class="outline" data-fs-more="${i}" ${loading?"disabled":""}>${p.nextCursor?"继续读取下一批":"重新请求来源"}${suffix}</button>`:"")+
+        (p.quick?`<button class="outline" data-fs-refresh="${i}" ${loading?"disabled":""}>刷新论文${suffix}</button>`:"")+
+        (p.quick && ["openalex","epmc","dblp","s2","orcid","bibliographic"].includes(p.candidate.provider) && !draft.providers.some(other=>other!==p && !other.quick && other.candidate.id===p.candidate.id)?`<button class="outline" data-fs-expand="${i}" ${loading?"disabled":""}>跨库深度补查${suffix}</button>`:"");
+    }).join("")}<button class="outline" data-fs-action="alias" ${loading?"disabled":""}>补充同一人的其他署名或档案</button></div>
+    ${batchPanel()}${scholarView()}${enrichmentView()}<div class="fs4-model"><button class="outline" data-fs-action="ask" ${!draft.records.length?"disabled":""}>用这份档案进行 AI 问答</button></div></section>`;
   }
   const storageKey="byline-atlas-federated-draft-v1";
   function storeDraft(){
@@ -158,7 +216,8 @@
   function profileLinks(c){
     const oa=String(c?.id||"").match(/(?:^|\/)(A\d+)$/)?.[1], oid=orcid(c), links=[];
     if(oa)links.push(link("https://openalex.org/"+oa,"OpenAlex 作者档案"));
-    if(["dblp","s2"].includes(c?.provider) && c.profileUrl)links.push(link(c.profileUrl,c.provider==="dblp"?"DBLP 作者档案":"Semantic Scholar 作者档案"));
+    if(c?.profileUrl)links.push(link(c.profileUrl,"查看来源作者主页"));
+    if(c?.scholarId && !scholarId(c.profileUrl))links.push(link(scholarAPI().canonicalProfile(c.scholarId),"Google Scholar 主页"));
     if(oid)links.push(link("https://orcid.org/"+oid,"ORCID "+oid));
     return links.length?`<p>${links.join(" · ")}</p>`:"";
   }
@@ -174,17 +233,13 @@
     const find=root.querySelector('[data-fs-form="find"]');
     const start=root.querySelector('[data-fs-form="start"]');
     const dir=root.querySelector('[data-fs-dir]');
+    let debounce, composing=false;
+    function cancelSearch(){clearTimeout(debounce);searchController?.abort();searchController=null;searching=false;}
     function localOptions(){
       const name=find.elements.person.value.trim().normalize("NFKC");
-      const normalized=name.toLowerCase().replace(/[\s,，]+/g," ").trim();
       dir.href=directory(start.elements.scholarName.value.trim()||name);
-      const org=find.elements.org.value.trim().normalize("NFKC").toLowerCase();
-      const isCase=["zhihao zhong","zhong zhihao","钟志豪","鍾志豪"].includes(normalized)
-        && (!org || /cardiff|卡迪夫|加的夫|harbin institute of technology|哈尔滨工业大学|哈爾濱工業大學|哈工大|\bhit(?:sz)?\b/i.test(org));
-      const isHe=["kaiming he","he kaiming","何恺明","何愷明"].includes(normalized) &&
-        (!org || /massachusetts institute of technology|麻省理工|\bmit\b|csail|meta|facebook|fair|微软|microsoft|清华|tsinghua/i.test(org));
       const named=Boolean(name && submittedName===name && /\p{L}/u.test(name) && !/[/:@<>\d]/u.test(name));
-      part("local").innerHTML=attachMode?"":(isCase?`<section class="fs3-local"><div><h2>Zhihao Zhong · 钟志豪</h2><p>经原文核查的 Cardiff 作者目录样本，含 4 篇期刊论文。另附 2026 年会议列名哈工大（深圳）的单位证据。画像覆盖样本全部年份。</p></div><div><a href="#zhong">查看已核查画像 ↗</a><a href="./zhong.html">查看逐篇署名依据</a></div></section>`:"")+(isHe?`<section class="fs3-local"><div><h2>Kaiming He · 何恺明</h2><p>MIT 作者公开目录的 CVPR / ICCV 会议论文样本，可逐篇查看署名和合作者。</p></div><a href="#he">查看已核查画像 ↗</a></section>`:"")+(named && !loading && !scholarBusy?`<button class="fs3-inline fs3-resume" data-fs-action="manual">以「${esc(name)}」建立空白档案，直接导入书目</button>`:"");
+      part("local").innerHTML=!attachMode && named && !searching && !loading && !scholarBusy && !candidates.length && searchingForNew ? `<button class="fs3-inline fs3-resume" data-fs-action="manual">以「${esc(name)}」建立空白档案，直接导入书目</button>`:"";
     }
     function draw(){
       if(!active(root)) return;
@@ -193,45 +248,107 @@
       const relayOpen=root.querySelector("[data-fs-scholar] details")?.open;
       const eligible=scope?.mode==="author" && Array.isArray(scope.records) && scope.records.length;
       part("saved").innerHTML=eligible && (!draft || draft.candidate?.id!==scope.candidate?.id || scope.kind!=="federated")?`<button class="fs3-inline fs3-resume" data-fs-action="saved">继续补充 ${esc(scope.name)} 的当前档案</button>`:"";
-      const busy=searching?"正在匹配学者身份…":loading?"正在向论文来源请求这一批记录…":scholarBusy?"正在读取 Scholar 主页…":"";
+      const busy=searching?(candidates.length?"已找到的候选可直接打开，其他来源仍在返回。":"正在查找候选学者…"):loading?"正在更新论文清单…":scholarBusy?"正在读取 Scholar 主页…":"";
       const cancel=attachMode?` <button class="fs3-inline" data-fs-action="cancelalias">取消补充档案</button>`:"";
-      part("status").innerHTML=(busy||notice||cancel)?`<div class="fs3-status${error?" fs3-error":""}">${esc([busy,notice].filter(Boolean).join(" "))}${cancel}${liveReading?' <button type="button" class="fs3-inline" data-fs-action="stopScholar">停止继续读取</button>':""}</div>`:"";
+      const sources=directorySources.length?`<details class="fs6-source-status"><summary>查看检索来源</summary><ul>${directorySources.map(s=>`<li>${esc(s.source)} · ${esc(({ok:"已返回",error:"暂不可用",loading:"读取中",cached:"最近结果"})[s.status]||s.status)}${Number.isFinite(s.count)?" · "+s.count+" 条":""}${s.message?" · "+esc(s.message):""}</li>`).join("")}</ul></details>`:"";
+      const keepOpen=part("status").querySelector("details")?.open;
+      part("status").innerHTML=(busy||notice||cancel||sources)?`<div class="fs3-status${error?" fs3-error":""}">${esc([busy,notice].filter(Boolean).join(" "))}${cancel}${sources}${liveReading?' <button type="button" class="fs3-inline" data-fs-action="stopScholar">停止继续读取</button>':""}</div>`:"";
+      if(keepOpen&&part("status").querySelector("details"))part("status").querySelector("details").open=true;
+      const focused=document.activeElement?.dataset?.fsCandidate, othersOpen=part("candidates").querySelector("details")?.open;
       part("candidates").innerHTML=candidateSection();
+      if(othersOpen&&part("candidates").querySelector("details"))part("candidates").querySelector("details").open=true;
+      if(focused!=null)part("candidates").querySelector('[data-fs-candidate="'+focused+'"]')?.focus({preventScroll:true});
       part("result").innerHTML=results();
       if(scholarOpen!=null && root.querySelector("[data-fs-scholar]")) root.querySelector("[data-fs-scholar]").open=scholarOpen;
       if(relayOpen && root.querySelector("[data-fs-scholar] details")) root.querySelector("[data-fs-scholar] details").open=true;
-      const submit=find.querySelector('[type="submit"]');submit.disabled=searching||loading||scholarBusy;
+      const submit=find.querySelector('[type="submit"]');submit.disabled=scholarBusy;
       start.querySelector('[type="submit"]').disabled=loading||scholarBusy;
       find.elements.year.disabled=attachMode;
     }
     function post(msg,bad=false){tell(msg,bad);draw();}
     function clearSelection(c,yr){
+      searchingForNew=false;directorySources=[];
       draft=emptyDraft(c,yr);importText="";scholarUrl="";filter="all";page=0;reviewRow=null;
       attachMode=false;proposed=null;candidates=[];
     }
     async function lookup(form){
       query=form.elements.person.value.trim();unit=form.elements.org.value.trim();year=form.elements.year.value;
-      if(!query) return post("请输入学者姓名或 ORCID。",true);
-      if(!attachMode && (/scholar\.google\./i.test(query)||scholarId(query)&&/[_\d-]/.test(query))) return startScholar(form,true);
-      const attempt=++run;submittedName=query.normalize("NFKC");searching=true;proposed=null;candidates=[];post("");
+      if(!query) return post("请输入学者姓名或公开作者主页。",true);
+      cancelSearch();paperController?.abort();loading=false;
+      const controller=new AbortController();searchController=controller;
+      const attempt=++run;submittedName=query.normalize("NFKC");searching=true;searchingForNew=!attachMode;directorySources=[];proposed=null;
+      candidates=attachMode?[]:appendCandidates([],instantCandidates(query,unit));
+      const directScholar=scholarId(query),identifier=directScholar && (/scholar\.google\./i.test(query)||/[_\d-]/.test(query));
+      const current=()=>attempt===run&&active(root)&&!controller.signal.aborted;
+      post("");
       try {
-        const list=await engine().search("author",query,unit);
-        if(attempt!==run || !active(root)) return;
-        candidates=list;
-        tell(list.length?"请结合单位、ORCID 或原始档案核对候选。":"未找到匹配档案。可尝试英文署名、曾任单位或 ORCID。");
+        if(identifier&&!attachMode){
+          const seed=candidates.find(c=>c.scholarId===directScholar);
+          if(seed)return selectCandidate(seed);
+          const live=await window.AtlasDirectoryV6?.resolveScholar?.(directScholar,{signal:controller.signal}).catch(()=>null);
+          if(!current())return;
+          if(live)return selectCandidate(live);
+          return await startScholar(form,true);
+        }
+        if(window.AtlasDirectoryV6 && (!window.AtlasDirectoryV6.validName || window.AtlasDirectoryV6.validName(query))){
+          function update(state){
+            if(!current())return;
+            candidates=appendCandidates(candidates,state.candidates);
+            directorySources=state.sources||state.statuses||[];draw();
+          }
+          const result=await window.AtlasDirectoryV6.search(query,{affiliation:unit,signal:controller.signal,onUpdate:update});
+          if(!current())return;
+          update(result);
+        }else{
+          const entries=await engine().search("author",query,unit);
+          if(!current())return;
+          candidates=appendCandidates(candidates,entries);
+        }
+        const failures=directorySources.filter(s=>s.status==="error");
+        tell(candidates.length?"找到 "+candidates.length+" 个候选档案。选择符合单位和研究方向的一项。":failures.length?"本次可访问来源未返回候选，部分来源暂不可用。可补充英文署名、ORCID 或 Scholar 主页再查。":"当前来源未找到匹配档案。可尝试英文署名、曾任单位或 ORCID。");
       } catch(e){if(attempt===run)tell("身份检索失败。"+(e.message||"请稍后重试。"),true);}
       finally {if(attempt===run){searching=false;draw();}}
     }
     async function readProvider(index) {
       const d=draft, provider=d.providers[index], cursor=provider.nextCursor, attempt=++run;
+      paperController?.abort();const controller=new AbortController();paperController=controller;
       loading=true;reviewRow=null;post("");
       try {
-        const bundle=await engine().load("author",provider.candidate,{year:d.liveYear||"",cursor:cursor||null});
+        const fast=provider.quick&&window.AtlasQuickWorksV6?.supports(provider.candidate);
+        let baseline=d.records, liveScholar=null;
+        const applyCoverage=items=>[...(items||[]),...(liveScholar?[liveScholar]:[])];
+        function progress(bundle){
+          if(attempt!==run||d!==draft||!active(root)||controller.signal.aborted)return;
+          const raw=Array.isArray(bundle.records)?bundle.records:[];
+          const rows=provider.reviewNew?reviewOnly(raw,"补充档案来自 "+provider.candidate.name+"。同人线索："+provider.reason):raw;
+          d.records=engine().merge(baseline,rows);resolve(d);
+          provider.coverage=applyCoverage(bundle.coverage);if(raw.length)storeDraft();draw();
+        }
+        const opt={year:d.liveYear||"",cursor:cursor||null,signal:controller.signal};
+        let pageRecords=[];
+        const readPage=async()=>{
+          const id=provider.candidate.scholarId;
+          if(!id || !provider.candidate.snapshotKey || cursor || !window.AtlasDirectoryV6?.resolveScholar)return;
+          const label="Google Scholar · 首页刷新";
+          liveScholar={source:label,status:"loading",scanned:0,message:"正在核对同一公开主页的最新可见记录。"};
+          try{
+            const fresh=await window.AtlasDirectoryV6.resolveScholar(id,{signal:controller.signal});
+            if(attempt!==run||d!==draft||!active(root)||controller.signal.aborted)return;
+            if(fresh?.scholarId!==id||!fresh.sampleRecords?.length)throw Error("暂未取得该主页的公开论文。");
+            pageRecords=fresh.sampleRecords.filter(r=>!d.liveYear||String(r.year)===String(d.liveYear));
+            baseline=engine().merge(baseline,pageRecords);d.records=engine().merge(d.records,pageRecords);resolve(d);
+            liveScholar={source:label,status:"ok",scanned:fresh.sampleRecords.length,message:"已读取同一作者主页可见的首页，书目与原有记录合并。",fetchedAt:new Date().toISOString()};
+          }catch(e){liveScholar={source:label,status:"error",scanned:0,message:(e.message||"未能取得公开主页")+"。已保存的书目仍可查看。"};}
+          if(attempt===run && active(root)&&!controller.signal.aborted){
+            provider.coverage=applyCoverage(provider.coverage.filter(r=>r.source!==label));storeDraft();draw();
+          }
+        };
+        const [bundle]=await Promise.all([fast?window.AtlasQuickWorksV6.load(provider.candidate,{...opt,onUpdate:progress}):engine().load("author",provider.candidate,opt),readPage()]);
         if(attempt!==run || d!==draft || !active(root)) return;
         const raw=Array.isArray(bundle.records)?bundle.records:[];
         const rows=provider.reviewNew?reviewOnly(raw,"补充档案来自 "+provider.candidate.name+"。同人线索："+provider.reason):raw;
-        d.records=engine().merge(d.records,rows);resolve(d);
-        provider.coverage=bundle.coverage||[];provider.failed=false;
+        d.records=engine().merge(baseline,rows);resolve(d);
+        provider.coverage=applyCoverage(bundle.coverage);provider.failed=false;
         const next=bundle.nextCursor||null;
         provider.nextCursor=cursor && JSON.stringify(cursor)===JSON.stringify(next)?null:next;
         const incomplete=provider.coverage.some(c=>c.status==="error"||c.status==="partial"||c.status==="unavailable");
@@ -243,6 +360,7 @@
     }
     function selectCandidate(c,reason=""){
       if(!c)return;
+      cancelSearch();paperController?.abort();loading=false;run++;
       if(attachMode && draft) {
         if(draft.providers.some(p=>p.candidate.id===c.id && p.candidate.provider===c.provider))
           return post("该档案已在当前来源列表中。");
@@ -253,8 +371,36 @@
         draft.providers.push({candidate:c,reason,reviewNew,nextCursor:null,coverage:[]});
         candidates=[];attachMode=false;proposed=null;
       } else {
+        const known=snapshotFor(c), stored=draft, existing=stored&&stored.liveYear===year&&authorKey(stored.candidate)===authorKey(c)?stored:null;
         clearSelection(c,year);
-        draft.providers.push({candidate:c,nextCursor:null,coverage:[]});
+        const cache=known?.records || c.sampleRecords || [];
+        const rows=cache.filter(p=>!year||String(p.year)===String(year));
+        if(existing){draft=existing;draft.candidate={...existing.candidate,...c};}
+        draft.records=existing?engine().merge(rows,existing.records):structuredClone(rows);
+        if(known?.affiliation)draft.affiliation=known.affiliation;
+        if(known?.source || c.sampleRecords?.length){
+          const checked=known?.verifiedOn||known?.verifiedAt||c.observedAt||"";
+          draft.selectionSource=[known?.source||c.sourceNames?.join(" · "),checked?"书目核对 "+checked:"",rows.length+" 条可直接查看"].filter(Boolean).join(" · ");
+          if(known)draft.snapshotCoverage={source:known.source||"已核查书目",status:"imported",scanned:rows.length,message:checked?"书目核对 "+checked:"选定作者的已保存公开书目。"};
+        }
+        draft.scholarProfileId=c.scholarId||known?.scholarProfileId||draft.scholarProfileId||"";
+        if(draft.scholarProfileId)scholarUrl=scholarAPI().canonicalProfile(draft.scholarProfileId);
+        const quick=Boolean(window.AtlasQuickWorksV6?.supports(c));
+        const validLegacy=["openalex","epmc","dblp","s2","orcid","bibliographic"].includes(c.provider);
+        const newProvider={candidate:c,nextCursor:null,coverage:[],quick};
+        const i=draft.providers.findIndex(p=>authorKey(p.candidate)===authorKey(c));
+        if(quick||validLegacy){
+          if(i===-1)draft.providers.push(newProvider);
+          else Object.assign(draft.providers[i],newProvider);
+        }
+        if(!draft.providers.length){
+          const label=known?.source||c.sourceNames?.join(" · ")||providerLabel[c.provider]||"公开书目";
+          draft.providers.push({candidate:c,nextCursor:null,coverage:[{source:label,status:"imported",scanned:rows.length,message:known?.note||"当前可查看的书目。"}]});
+        }
+        submittedName="";storeDraft();post(rows.length?"已打开 "+draft.name+" 的论文清单。":"已选择 "+c.name+"。");
+        part("result").scrollIntoView({block:"start"});
+        if(quick||validLegacy)readProvider(i===-1?draft.providers.length-1:i);
+        return;
       }
       readProvider(draft.providers.length-1);
     }
@@ -307,7 +453,8 @@
     async function startScholar(form,fromFind=false){
       const raw=(fromFind?form.elements.person:form.elements.profile).value.trim();
       const name=fromFind?"":form.elements.scholarName.value.trim();
-      const id=raw?scholarAPI().profileId(raw):"";
+      const id=raw?scholarId(raw):"";
+      if(raw&&!id)throw Error("请输入有效的 Google Scholar 主页或 12 位主页 ID。");
       const files=fromFind?[]:readInputs(form);
       if(!id&&!name&&!files.length)return post("请填写 Scholar 主页、学者姓名，或导入已保存的个人主页。",true);
       const attempt=++run;
@@ -320,7 +467,8 @@
         const reuse=ownerId && draft && boundScholar(draft)===ownerId && String(draft.liveYear||"")===String(fromFind?form.elements.year.value:"");
         if(!reuse)createScholarDraft(ownerId,label,fromFind?form.elements.year.value:"",fromFind?form.elements.org.value.trim():"");
         if(reuse && label && draft.candidate.scholarPlaceholder){draft.name=label;draft.candidate.name=label;draft.candidate.scholarPlaceholder=false;}
-        tell(list.length?applyInputs(draft,list):"已打开 Scholar 档案。可导入主页网页或书目，也可通过服务在线读取。");
+        searchingForNew=false;searching=false;
+        tell(list.length?applyInputs(draft,list):fromFind?"此主页的公开资料暂不可读取。可打开原主页核对姓名，再用姓名检索，或导入该主页书目。":"已打开 Scholar 档案。可导入主页网页或书目，也可通过服务在线读取。");
         storeDraft();
         if(!fromFind && form.elements.file)form.elements.file.value="";
       }catch(e){if(attempt===run)tell(e.message,true);}
@@ -423,17 +571,26 @@
       if(e.target.name==="scholarName"){dir.href=directory(e.target.value.trim());return;}
       if(e.target.name==="aiPrompt"){aiPrompt=e.target.value;return;}
       if(find.contains(e.target)){
-        if(searching){run++;searching=false;}
+        cancelSearch();paperController?.abort();run++;loading=false;
         if(candidates.length||proposed){candidates=[];proposed=null;}
-        if(e.target.name==="person"){query=e.target.value;submittedName="";}
+        if(e.target.name==="person"){query=e.target.value;submittedName="";searchingForNew=Boolean(query.trim());}
         if(e.target.name==="org")unit=e.target.value;
         if(e.target.name==="year")year=e.target.value;
-        tell("");draw();return;
+        directorySources=[];tell("");draw();if(!composing)schedule();return;
       }
       if(e.target.name==="bib")importText=e.target.value;
       if(e.target.name==="scholar")scholarUrl=e.target.value;
       if(e.target.name==="relay")relayUrl=e.target.value;
     });
+    function schedule(){
+      clearTimeout(debounce);
+      const value=find.elements.person.value.trim();
+      if(value.length<2 || scholarBusy || !find.checkValidity())return;
+      debounce=setTimeout(()=>{if(active(root)&&!composing)lookup(find);},480);
+    }
+    find.addEventListener("compositionstart",()=>{composing=true;clearTimeout(debounce);});
+    find.addEventListener("compositionend",()=>{composing=false;schedule();});
+    root.addEventListener("error",e=>{if(e.target?.matches?.(".fs6-avatar img"))e.target.remove();},true);
     root.addEventListener("change",e=>{
       if(!e.target.matches("[data-fs-filter]"))return;
       filter=e.target.value;page=0;reviewRow=null;draw();
@@ -441,6 +598,7 @@
     root.addEventListener("submit",async e=>{
       const form=e.target.closest("[data-fs-form]");if(!form)return;
       e.preventDefault();
+      if(form.dataset.fsForm==="find" && !scholarBusy){clearTimeout(debounce);return lookup(form);}
       if(loading||scholarBusy||(searching && form.dataset.fsForm!=="start"))return;
       try {
       switch(form.dataset.fsForm){
@@ -456,6 +614,10 @@
     });
     root.addEventListener("click",e=>{
       const el=e.target.closest("button");
+      if(el?.hasAttribute("data-fs-candidate")&&!scholarBusy)return selectCandidate(candidates[Number(el.dataset.fsCandidate)]);
+      if(el?.dataset.fsAction==="open" && draft?.records.length && onOpen){
+        window.AtlasAuthorID?.assign(draft);storeDraft();onOpen(structuredClone(scopeFromDraft()));return;
+      }
       if(el?.dataset.fsAction==="stopScholar"&&liveReading){run++;scholarBusy=false;liveReading=false;return post("已停止继续读取，已合并的页保留在当前档案。");}
       if(el?.dataset.fsAction==="manual" && !attachMode && !loading && !scholarBusy){
         const name=find.elements.person.value.trim().normalize("NFKC");
@@ -470,6 +632,14 @@
       if(!el||loading||searching||scholarBusy||el.disabled)return;
       if(el.hasAttribute("data-fs-candidate"))return selectCandidate(candidates[Number(el.dataset.fsCandidate)]);
       if(el.hasAttribute("data-fs-more"))return readProvider(Number(el.dataset.fsMore));
+      if(el.hasAttribute("data-fs-refresh")){
+        const i=Number(el.dataset.fsRefresh);draft.providers[i].nextCursor=null;return readProvider(i);
+      }
+      if(el.hasAttribute("data-fs-expand")){
+        const p=draft.providers[Number(el.dataset.fsExpand)];
+        draft.providers.push({candidate:p.candidate,reviewNew:p.reviewNew,reason:p.reason,nextCursor:null,coverage:[],quick:false});
+        return readProvider(draft.providers.length-1);
+      }
       if(el.hasAttribute("data-fs-review")){const idx=Number(el.dataset.fsReview);reviewRow=idx===reviewRow?null:idx;draw();return;}
       switch(el.dataset.fsAction) {
         case "saved":return useScope();
@@ -489,7 +659,9 @@
     });
     if(boundScholar(draft) && !scholarUrl)scholarUrl=scholarAPI().canonicalProfile(boundScholar(draft));
     draw();
-    return ()=>{if(latestMount===root){latestMount=null;run++;searching=false;loading=false;scholarBusy=false;liveReading=false;}};
+    const shared=new URL(location.href).searchParams.get("q")?.trim().slice(0,600);
+    if(shared && shared!==lastSharedQuery){lastSharedQuery=shared;find.elements.person.value=shared;find.elements.org.value="";find.elements.year.value="";lookup(find);}
+    return ()=>{if(latestMount===root){cancelSearch();paperController?.abort();latestMount=null;run++;loading=false;scholarBusy=false;liveReading=false;}};
   }
   function prefill(name,affiliation=""){
     query=String(name||"").trim().slice(0,200);

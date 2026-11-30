@@ -56,3 +56,19 @@
 .fs3-pager{font-size:12px;color:var(--fs-muted);justify-content:flex-end;margin-bottom:0}
 @media(max-width:1000px){.fs3-form{grid-template-columns:1fr 1fr}.fs3-form button{justify-self:start}.fs3-panel{padding:17px}}
 @media(max-width:580px){.fs3-form{grid-template-columns:1fr}.fs3-form button{justify-self:stretch}.fs3-candidate{align-items:flex-start;flex-direction:column;gap:4px}.fs3-candidate>span:last-child{max-width:100%}.fs3-numbers>div{padding:10px}.fs3-numbers strong{font-size:22px}.fs3 th,.fs3 td{padding:8px 6px}.fs3-rowhead{align-items:flex-start}}
+.fs6-search{border-top:3px solid var(--fs-green);padding:clamp(18px,3vw,32px)}
+.fs6-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end}
+.fs6-person{font-size:15px!important}
+.fs6-form input[name=person]{font-size:17px;min-height:48px;padding:11px 14px}
+.fs6-form>.solid{min-height:48px;font-size:16px;padding-inline:22px}
+.fs6-options{grid-column:1/-1;color:var(--fs-muted);font-size:14px}
+.fs6-options>div{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(110px,1fr);gap:12px;margin-top:12px;max-width:650px}
+.fs6-import{font-size:15px}.fs6-import[open] summary{margin-bottom:15px}
+.fs6-card.fs3-candidate{padding:14px 16px;display:grid;grid-template-columns:46px minmax(0,1fr) auto;align-items:center;gap:14px;background:#fff;color:var(--ink)}
+.fs6-card.fs3-candidate:hover,.fs6-card.fs3-candidate:focus-visible{background:#f1f6f0;border-color:#537960}
+.fs6-avatar{position:relative;width:44px;height:44px;display:grid;place-items:center;border-radius:50%;background:#e1ede2;color:#325e47;font-size:17px;font-weight:700;overflow:hidden;letter-spacing:.02em}
+.fs6-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.fs6-id{display:grid;gap:4px;min-width:0}.fs6-id b{font-size:17px}.fs6-id>span{font-size:14px}.fs6-id>small{overflow-wrap:anywhere}
+.fs3-candidate.fs6-card>.fs6-pick{max-width:none;color:var(--fs-green);font-size:14px;font-weight:650;white-space:nowrap}
+.fs6-source-status{font-size:13px;margin-top:5px}.fs6-source-status li{margin:3px 0}.fs6-source{font-size:14px}.fs3 [data-fs-region=result]{scroll-margin-top:12px}
+@media(max-width:580px){.fs6-search{padding:16px}.fs6-form{grid-template-columns:minmax(0,1fr)}.fs6-form>.solid{justify-self:stretch}.fs6-options>div{grid-template-columns:1fr}.fs6-card.fs3-candidate{grid-template-columns:36px minmax(0,1fr);gap:8px 10px;padding:12px}.fs6-avatar{width:34px;height:34px;font-size:14px}.fs3-candidate.fs6-card>.fs6-pick{grid-column:2;font-size:12px}.fs6-form input[name=person]{font-size:16px}}

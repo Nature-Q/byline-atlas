@@ -8,9 +8,10 @@ const safeLink = u => {try{const v=new URL(u);return ["https:","http:"].includes
 const external = (u,label) => safeLink(u) ? `<a class="anchor" href="${esc(safeLink(u))}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`:"";
 const paths={grid:"M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",list:"M8 6h12 M8 12h12 M8 18h12 M4 6h.1 M4 12h.1 M4 18h.1",upload:"M12 15V3 M7.5 7.5 12 3l4.5 4.5 M4 14v5a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-5",book:"M3 4.8c3.7-.9 6.5-.4 9 1.4 2.5-1.8 5.3-2.3 9-1.4v14c-3.7-.9-6.5-.5-9 1.2-2.5-1.7-5.3-2.1-9-1.2z M12 6v14",user:"M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4.5 20c.7-4.2 3.8-6.2 7.5-6.2s6.8 2 7.5 6.2",institution:"M3 9l9-6 9 6z M4 20h16 M6 11v6 M10 11v6 M14 11v6 M18 11v6",search:"M15.8 15.8l4.6 4.6 M17 10.4a6.6 6.6 0 1 1-13.2 0A6.6 6.6 0 0 1 17 10.4z",arrow:"M4 12h15 M13 6l6 6-6 6",down:"M12 3v13 M7 11l5 5 5-5 M4 17v3h16v-3",calendar:"M4 6h16v14H4z M8 3v5 M16 3v5 M4 10h16",file:"M6 3h8l5 5v13H6z M14 3v5h5 M9 13h7 M9 17h5",pen:"M4 20l2-6L16.5 3.5a1.5 1.5 0 0 1 2 0l2 2a1.5 1.5 0 0 1 0 2L10 18z M14 6l4 4",mail:"M3 5h18v14H3z M3 6l9 7 9-7",layers:"M2.5 8 12 3.5 21.5 8 12 12.5z M2.5 12l9.5 4.5 9.5-4.5 M2.5 16l9.5 4.5 9.5-4.5",flag:"M5 21V4 M5 4c5-3 8 3 14 0v10c-5 3-9-3-14 0",check:"M4 11l5 5L20 5",help:"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M9 9a3 3 0 0 1 6 .2c0 2.2-3 2.6-3 4.9 M12 17h.01",menu:"M3 5h18 M3 12h18 M3 19h18",x:"M5 5l14 14 M19 5 5 19",filter:"M3 5h18 M6 12h12 M9 19h6",building:"M4 21V8h7v13 M11 3h8v18 M2 21h20 M14 7h2 M14 11h2 M14 15h2 M6.5 12h2 M6.5 16h2"};
 const icon=name=>`<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[name]||paths.file}"/></svg>`;
-const pageMap={search:["多源检索","search"],overview:["成果概览","grid"],papers:["论文清单","list"],profile:["学者画像","user"],metrics:["署名与合作","layers"],claims:["机构年度认领","institution"],ai:["AI 解读","book"],imports:["数据导入","upload"],classic:["单库检索","search"],method:["统计口径","book"]};
+const pageMap={search:["学者检索","search"],overview:["成果概览","grid"],papers:["论文清单","list"],profile:["学者画像","user"],metrics:["署名与合作","layers"],claims:["机构年度认领","institution"],ai:["AI 解读","book"],imports:["数据导入","upload"],classic:["单库检索","search"],method:["统计口径","book"]};
 Object.assign(pageMap,{score:["固定指数与引用","layers"],chinese:["中文文献与核心目录","book"],report:["学者证据报告","file"],ai:["论文问答","book"]});
 pageMap.insights=["科研能力分析","layers"];
+pageMap.ning=["Ning Kang · 学者书目","user"];
 pageMap.he=["何恺明 · 书目档案","user"];
 pageMap.zhong=["钟志豪 · 学者画像","user"];
 const roleNames={first:"首位作者",cofirst:"共同一作",corresponding:"通讯作者",cocorresponding:"共同通讯"};
@@ -143,7 +144,8 @@ function drawNav(){
  byId("page-name").textContent=pageMap[page()][0];
  byId("guide").innerHTML=icon("help")+"使用指南";byId("menu-btn").innerHTML=icon("menu");byId("dia-close").innerHTML=icon("x");
 }
-function nav(n){byId("sidebar").classList.remove("open");byId("shade").classList.remove("open");if(["zhong","he"].includes(page()) && ["papers","insights","score","ai","report","profile","metrics","overview","chinese"].includes(n)){setScope(page()==="he"?window.AtlasLibraryCaseV5.scope():zhongScope("author"),n);return;}if(page()===n)render();else location.hash=n;}
+function publicPerson(route){if(route==="ning")return window.AtlasNingV6.scope();if(route==="he")return window.AtlasLibraryCaseV5.scope();return zhongScope("author");}
+function nav(n){byId("sidebar").classList.remove("open");byId("shade").classList.remove("open");if(["zhong","he","ning"].includes(page()) && ["papers","insights","score","ai","report","profile","metrics","overview","chinese"].includes(n)){setScope(publicPerson(page()),n);return;}if(page()===n)render();else location.hash=n;}
 function dia(title,html){byId("dia-title").textContent=title;byId("dia-content").innerHTML=html;if(!byId("dialog").open)byId("dialog").showModal();}
 const closeDia=()=>byId("dialog").close();
 const yearsSelect=()=>`<label class="years">${icon("calendar")}<select aria-label="发表年份" data-control="year">${option("","全部年份",year)}${years().map(y=>option(y,`${y} 年`,year)).join("")}</select></label>`;
@@ -244,8 +246,15 @@ function openChineseRows(rows){
 function authorOnly(){
  return '<section class="panel boxpad"><h1>请选择学者档案</h1><p>当前打开的是机构。可在多源检索中选择学者，或直接打开钟志豪的核查样本。</p><div class="buttonset"><a href="#search">检索学者</a><a href="#zhong">钟志豪的学者画像</a></div></section>';
 }
+function ningPapers() {
+ const view=window.AtlasNingV6.scope(), rows=view.records;
+ const scholar="https://scholar.google.com/citations?user=lbW7-5sAAAAJ", refresh="./?q="+encodeURIComponent(scholar)+"#search";
+ const newest=[...rows].sort((a,b)=>(Number(b.year)||0)-(Number(a.year)||0));
+ const list=newest.map(r=>'<li><div>'+external(r.doi?"https://doi.org/"+r.doi:r.url||r.evidenceUrl||scholar,r.title)+'</div><small>'+esc([r.year,r.journal].filter(Boolean).join(" · "))+'</small></li>').join("");
+ return '<section class="panel boxpad n6-profile"><header class="page-head"><div><h1>Ning Kang · 康宁</h1><p>北京大学 · 郑州大学　公共卫生</p></div></header><p>'+esc(view.note||"Google Scholar 作者主页所列书目。")+'</p><div class="buttonset"><a class="solid" href="'+esc(refresh)+'">打开检索并检查更新</a><button class="outline" data-ning-open="papers">筛选论文</button><button class="outline" data-ning-open="profile">查看学者画像</button>'+external(scholar,"原始 Scholar 主页")+'</div><h2>主页收录的 '+rows.length+' 条书目</h2><p>按发表年份从新到旧排列。</p><ol class="n6-publications">'+list+'</ol></section>';
+}
 function profileScreen(v,samplePage=false){
- const buttons=v.kind==="public-bibliography"?'<button class="outline" data-he-open="papers">浏览完整论文清单</button><button class="outline" data-he-open="report">导出当前档案报告</button>':samplePage?'<button class="outline" data-case-page="report">导出钟志豪的报告</button><button class="outline" data-case-page="ai">就这些论文提问</button><a href="./zhong.html">逐篇署名与期刊影响因子</a>':'<a href="#report">导出学者证据报告</a><a href="#ai">就这些论文提问</a><a href="#chinese">补充中文文献</a>';
+ const buttons=v.kind==="public-bibliography"&&v.name==="Kaiming He"?'<button class="outline" data-he-open="papers">浏览完整论文清单</button><button class="outline" data-he-open="report">导出当前档案报告</button>':samplePage?'<button class="outline" data-case-page="report">导出钟志豪的报告</button><button class="outline" data-case-page="ai">就这些论文提问</button><a href="./zhong.html">逐篇署名与期刊影响因子</a>':'<a href="#report">导出学者证据报告</a><a href="#ai">就这些论文提问</a><a href="#chinese">补充中文文献</a>';
  return '<div class="buttonset workspace-links">'+buttons+'<button class="outline" data-research-search>继续检索此人</button></div>'+window.AtlasInsightsV5.render(v.records,v)+window.AtlasScorecardV4.render(v.records,v)+(samplePage||v.kind==="case"?window.AtlasZhongBibliographyV4.render():"")+window.AtlasProfileV3.render(v.records,v);
 }
 function papers(){const rows=filtered();
@@ -296,14 +305,14 @@ function render(){
  disposeView=null;
  drawNav();
  const p=page(),main=byId("main");
- const screens={he:()=>profileScreen(window.AtlasLibraryCaseV5.scope()),insights:()=>scope.mode==="author"?'<header class="page-head"><div><h1>科研能力分析</h1><p>'+esc(scope.displayName||scope.name)+'</p></div></header>'+window.AtlasInsightsV5.render(scope.records,scope):authorOnly(),zhong:()=>profileScreen(zhongScope("author"),true),score:()=>scope.mode==="author"?'<header class="page-head"><div><h1>固定指数与引用</h1><p>'+esc(scope.displayName||scope.name)+'</p></div></header>'+window.AtlasScorecardV4.render(scope.records,scope):authorOnly(),chinese:()=>scope.mode==="author"?window.AtlasCN.render(scope):authorOnly(),report:()=>window.AtlasReportV4.render(scope),overview:()=>overview()+continuation(),search:()=>window.AtlasSearchV3.render(),classic:hero,papers,metrics:metricsPage,
+ const screens={ning:ningPapers,he:()=>profileScreen(window.AtlasLibraryCaseV5.scope()),insights:()=>scope.mode==="author"?'<header class="page-head"><div><h1>科研能力分析</h1><p>'+esc(scope.displayName||scope.name)+'</p></div></header>'+window.AtlasInsightsV5.render(scope.records,scope):authorOnly(),zhong:()=>profileScreen(zhongScope("author"),true),score:()=>scope.mode==="author"?'<header class="page-head"><div><h1>固定指数与引用</h1><p>'+esc(scope.displayName||scope.name)+'</p></div></header>'+window.AtlasScorecardV4.render(scope.records,scope):authorOnly(),chinese:()=>scope.mode==="author"?window.AtlasCN.render(scope):authorOnly(),report:()=>window.AtlasReportV4.render(scope),overview:()=>overview()+continuation(),search:()=>window.AtlasSearchV3.render(),classic:hero,papers,metrics:metricsPage,
   profile:()=>scope.mode==="author"?profileScreen(scope):'<section class="panel boxpad"><h1>当前打开的是机构档案</h1><p>查看学者画像，请先选定一位学者。机构成果可按年度核对署名单位与认领人。</p><div class="buttonset"><a href="#search">查找学者</a><a href="#claims">进入机构年度认领</a></div></section>',claims:()=>window.AtlasClaimsV3.render(),ai:()=>window.AtlasAIV3.render(),imports:importsView,method};
  main.innerHTML=screens[p]();
  if(p==="zhong" || p==="he" || (p==="profile" && scope.mode==="author")){
   const subject=p==="zhong"?zhongScope("author"):p==="he"?window.AtlasLibraryCaseV5.scope():scope, archive=subject.archiveId;
   main.insertAdjacentHTML("afterbegin",`<header class="page-head"><div><h1>${esc(subject.displayName||subject.name)}</h1><p>${esc(subject.kind==="case"?"Cardiff 目录核查样本":subject.affiliation||"学者画像")}${archive?" · 本地档案编号 "+esc(archive):""}${subject.archiveIdConflict?" · 档案标识存在冲突，需人工核查":""}</p></div></header>`);
  }
- if(p==="he"||(p==="profile"&&scope.kind==="public-bibliography")){
+ if(p==="he"||(p==="profile"&&scope.kind==="public-bibliography"&&scope.name==="Kaiming He")){
   const example=window.AtlasLibraryCaseV5.scope();
   main.querySelector("header")?.insertAdjacentHTML("beforeend",'<div><p>'+esc(example.note)+'</p><p>'+external(example.catalog,"核对 MIT 作者书目")+' · '+external(example.scholarUrl,"Google Scholar 主页")+'</p></div>');
  }
@@ -312,8 +321,8 @@ function render(){
   if(subject.mode==="author")disposeView=window.AtlasInsightsV5.mount(main,subject.records,subject);
  }
  if(p==="search"){
-  main.insertAdjacentHTML("beforeend", '<div class="entry-routes"><section><h2>钟志豪的学者画像</h2><p>查看 Cardiff 的逐篇署名，以及哈工大（深圳）会议记录提供的单位线索。</p><div><a href="#zhong">打开画像 ↗</a><a href="./zhong.html">逐篇核查卡</a></div></section><section><h2>机构年度认领</h2><p>按发表年份找出署名本院的论文，与人员名册匹配并导出认领结果。</p><div><a href="#claims">进入年度工作台 ↗</a></div></section><section><h2>何恺明的计算机视觉论文</h2><p>从已核对身份的公开书目查看逐篇合作者与发表场所。</p><a href="#he">打开书目档案 ↗</a></section></div>');
-  disposeView=window.AtlasSearchV3.mount(main,{scope,onOpen:(v,dest="profile")=>setScope(v,dest==="ai"?"ai":"profile")});
+  main.insertAdjacentHTML("beforeend", '<nav class="n6-examples" aria-label="示例档案和机构查询"><span>直接查看</span><a href="#ning">Ning Kang · 公共卫生</a><a href="#zhong">钟志豪 · 激光加工</a><a href="#he">何恺明 · 计算机视觉</a><a href="#claims">机构年度认领</a></nav>');
+  disposeView=window.AtlasSearchV3.mount(main,{scope,onOpen:(v,dest="profile")=>setScope(v,["ai","papers","profile","report"].includes(dest)?dest:"profile")});
  }
  if(p==="chinese"&&scope.mode==="author")disposeView=window.AtlasCN.mount(main,{scope,onMerge:rows=>{openChineseRows(rows);return scope.records;}});
  if(p==="report")disposeView=window.AtlasReportV4.mount(main,scope);
@@ -490,10 +499,11 @@ function saveReview(form){
 document.addEventListener("click",e=>{
  const b=e.target.closest("button");if(!b)return;
  if(b.hasAttribute("data-research-search")){
-  const person=page()==="he"?window.AtlasLibraryCaseV5.scope():page()==="zhong"?zhongScope("author"):scope;
+  const person=["ning","he","zhong"].includes(page())?publicPerson(page()):scope;
   window.AtlasSearchV3.prefill(person.name,person.kind==="case"?"Cardiff University":person.candidate?.affiliationHint||"");
   nav("search");return;
  }
+ if(b.dataset.ningOpen && ["papers","profile"].includes(b.dataset.ningOpen)){setScope(window.AtlasNingV6.scope(),b.dataset.ningOpen);return;}
  if(b.dataset.heOpen && ["papers","report"].includes(b.dataset.heOpen)){setScope(window.AtlasLibraryCaseV5.scope(),b.dataset.heOpen);return;}
  if(b.dataset.casePage && ["report","ai","papers","search"].includes(b.dataset.casePage)){setScope(zhongScope("author"),b.dataset.casePage);return;}
  if(b.dataset.page){nav(b.dataset.page);return;}

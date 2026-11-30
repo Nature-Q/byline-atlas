@@ -328,18 +328,28 @@
   async function crossrefStream(c,opts,kind) {
     const url=new URL("https://api.crossref.org/works");
     const filters=[], pageSize=50;
-    if(kind==="name")url.searchParams.set("query.author",c.name);
+    if(kind==="name"){
+      url.searchParams.set("query.author",c.name);
+      if(opts.authorAffiliation)url.searchParams.set("query.affiliation",opts.authorAffiliation);
+    }
     else filters.push("orcid:"+candidateOrcid(c));
     if (opts.year) filters.push("from-pub-date:"+opts.year+"-01-01","until-pub-date:"+opts.year+"-12-31");
     if(filters.length)url.searchParams.set("filter",filters.join(","));
-    url.searchParams.set("rows",String(pageSize));url.searchParams.set("cursor",opts.cursor||"*");
+    url.searchParams.set("rows",String(pageSize));
+    const offset=opts.newest ? Number(opts.cursor||0) : 0;
+    if(opts.newest) {
+      if(!Number.isInteger(offset)||offset<0||offset>=10000)throw Error("Crossref 页码无效。");
+      // Crossref disallows publication-date sorting with a cursor. Use bounded offsets for this view.
+      url.searchParams.set("offset",String(offset));url.searchParams.set("sort","published");url.searchParams.set("order","desc");
+    } else url.searchParams.set("cursor",opts.cursor||"*");
     const json=await getJson(url), msg=json.message;
     if (!Array.isArray(msg?.items)) throw Error("Crossref 的返回格式不完整。");
     const records=msg.items.map(w=>crossrefRow(w,c)).filter(Boolean);
     const count=Number(msg["total-results"]), scanned=msg.items.length;
     const hits=Number.isFinite(count)?count:null;
-    const next=scanned===pageSize && (hits===null || (opts.scanned||0)+scanned<hits) && msg["next-cursor"];
-    return {records,scanned,sourceHits:hits,nextCursor:next||null,note:"姓名检索为模糊召回，按逐篇作者标识或完整姓名筛选。"};
+    const remaining=scanned===pageSize && (hits===null || (opts.scanned||0)+scanned<hits);
+    const next=remaining && (opts.newest ? (offset+scanned<10000 ? offset+scanned : null) : msg["next-cursor"]);
+    return {records,scanned,sourceHits:hits,nextCursor:next||null,limited:Boolean(remaining&&!next),note:"姓名检索为模糊召回，按逐篇作者标识或完整姓名筛选。"};
   }
   async function crossref(c,opts) {
     const channels=[];
@@ -544,5 +554,5 @@
         identityEvidenceUrl:validUrl(r.evidenceUrl||r.url),identityAnchors:supports};
     });
   }
-  window.AtlasFederation=Object.freeze({search,load,merge,resolveIdentity,importScholar,matchScholarByline,enrichDOIs});
+  window.AtlasFederation=Object.freeze({search,load,merge,resolveIdentity,importScholar,matchScholarByline,enrichDOIs,quickAdapters:{crossrefStream,orcidWorks,candidateOrcid,publicOrcidEnabled}});
 })();

@@ -50,11 +50,12 @@ async function retrieve(q,year,options={}){
  const searchQuery=q+" AND SRC:MED"+typeFilter+(year?" AND PUB_YEAR:"+year:"")+" sort_date:y";
  const cursor=clean(options.cursor)||"*";
  const prior=Number.isSafeInteger(options.scanned)&&options.scanned>=0 ? options.scanned : cursor==="*"?0:null;
- const cacheKey=JSON.stringify([searchQuery,cursor,prior]);
+ const pageSize=options.pageSize===25?25:100;
+ const cacheKey=JSON.stringify([searchQuery,cursor,prior,pageSize]);
  const prev=cache.get(cacheKey);
  if(prev&&Date.now()-prev.at<180000)return prev.data;
  const url=new URL("https://www.ebi.ac.uk/europepmc/webservices/rest/search");
- for(const [key,val] of Object.entries({query:searchQuery,resultType:"core",format:"json",pageSize:100,cursorMark:cursor}))url.searchParams.set(key,val);
+ for(const [key,val] of Object.entries({query:searchQuery,resultType:"core",format:"json",pageSize,cursorMark:cursor}))url.searchParams.set(key,val);
  const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),16000);
  try{
    const res=await fetch(url.href,{signal:ac.signal,credentials:"omit",referrerPolicy:"no-referrer"});
@@ -62,7 +63,7 @@ async function retrieve(q,year,options={}){
    const json=await res.json();
    if(!Number.isSafeInteger(json.hitCount)||json.hitCount<0||!Array.isArray(json.resultList?.result))throw Error("Europe PMC 数据格式不完整。");
    const items=json.resultList.result;
-   const more=prior===null ? items.length===100 : prior+items.length<json.hitCount;
+   const more=prior===null ? items.length===pageSize : prior+items.length<json.hitCount;
    const nextCursor=items.length>0 && more && typeof json.nextCursorMark==="string" && json.nextCursorMark!==cursor ? json.nextCursorMark||null : null;
    const data={items,hits:json.hitCount,nextCursor,limited:Boolean(nextCursor)||(prior!==null&&more)};
    if(cache.size>=8)cache.delete(cache.keys().next().value);
@@ -85,7 +86,7 @@ async function load(mode,c,opts={}){
  if(mode!=="author"||c?.provider!=="epmc")throw Error("请重新选择 Europe PMC 候选。");
  const id=parseID(c.requestedOrcid||c.orcid),clue=clean(c.clue||c.affiliationHint),hint=orgs[clue.toLowerCase()]||clue;
  if(!id&&!hint&&!opts.allTypes)throw Error("缺少 ORCID 或单位。");
- let searchQuery=query(c.name,opts.allTypes?"":hint,id);
+ let searchQuery=query(c.name,opts.allTypes&&!opts.matchAffiliation?"":hint,id);
  let includeNames=false;
  if(id && opts.includeNameMatches && clean(c.name)) {
    try {

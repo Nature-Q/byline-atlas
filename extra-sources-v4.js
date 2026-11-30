@@ -174,5 +174,5 @@
     const records=base.merge([],result.rows);
     return {records,total:records.length,sourceHits:result.hits,source,coverage,limited:result.next!==null,nextCursor:result.next===null?null:{v4:signature,offset:result.next},note:result.message};
   }
-  window.AtlasFederation=Object.freeze({...base,search,load,additionalSources:true});
+  window.AtlasFederation=Object.freeze({...base,search,load,additionalSources:true,loadSelectedProfile:load});
 })();

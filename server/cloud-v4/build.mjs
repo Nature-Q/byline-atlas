@@ -21,7 +21,7 @@ for(const name of entries){
 }
 if(!assets['ai-v3.js'])throw Error('The public application must include ai-v3.js');
 const worker=await fs.readFile(path.join(here,'worker.mjs'),'utf8');
-const moduleSource=worker+'\nconst embedded='+JSON.stringify(assets)+';\nconst ui=(()=>{const module={exports:{}};\n'+assets['ai-v3.js'].body+'\nreturn module.exports;})();\nexport default createWorker(embedded,ui);\n';
+const moduleSource=worker+'\nconst embedded='+JSON.stringify(assets)+';\nconst ui=(()=>{const module={exports:{}};\n'+assets['ai-v3.js'].body+'\nreturn module.exports;})();\nconst directory=(()=>{const module={exports:{}};\n'+(assets['directory-v6.js']?.body||'')+'\nreturn module.exports.sourceQuery?module.exports:null;})();\nexport default createWorker(embedded,ui,directory);\n';
 await fs.mkdir(path.join(checkout,'dist/server'),{recursive:true});
 await fs.mkdir(path.join(checkout,'dist/.openai'),{recursive:true});
 await fs.writeFile(path.join(checkout,'dist/server/index.js'),moduleSource);
