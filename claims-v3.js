@@ -86,6 +86,41 @@
   if(!Array.isArray(recent))recent=[];
   let ui=null, choices=[], active=false, token=0, sharedRoute='', viewedUnit='', notice='', saveError='', method='all', page=0, reviewing=null;
   let query=dataset?.org.name||'', chosenYear=dataset?.year||new Date().getFullYear();
+  let contextKey='', subjectLabel='', suggestedUnits=[];
+  function scopeUnits(scope) {
+    if(scope.mode==='institution')return [scope.name].filter(Boolean);
+    const c=scope.candidate||{}, units=new Map();
+    function add(value) {
+      const name=clean(typeof value==='string'?value:value?.name||value?.display_name);
+      if(name&&name.length<=180&&!units.has(norm(name)))units.set(norm(name),name);
+    }
+    add(c.affiliationHint);
+    for(const entry of Array.isArray(c.institutions)?c.institutions:[])add(entry);
+    // The selected person's byline is the only publication-level affiliation evidence for this picker.
+    for(const row of scope.records||[]){
+      if(row.excluded||row.identityPending)continue;
+      for(const person of row.byline||[])if(person.isTarget)for(const entry of person.institutions||[])add(entry);
+    }
+    if(!units.size){
+      const affiliation=c.affiliation||scope.affiliation;
+      if(affiliation)for(const name of String(affiliation).split(/\s+[·|]\s+|\s*;\s*/))add(name);
+    }
+    return [...units.values()];
+  }
+  function applyContext(scope) {
+    if(!scope?.name)return;
+    const c=scope.candidate||{};
+    const key=[scope.mode,scope.archiveId||c.orcid||c.scholarId||c.id||[scope.name,scope.affiliation].join('|')].join(':');
+    subjectLabel=scope.mode==='institution'?'当前机构 · '+scope.name:'当前学者 · '+(scope.displayName||scope.name);
+    suggestedUnits=scopeUnits(scope);
+    if(key===contextKey)return;
+    contextKey=key;
+    invalidate();
+    const savedKey=read('lastContext','')===key?read('last',''):'';
+    dataset=savedKey?hydrate(read('work/'+savedKey,null)):null;
+    choices=[];reviewing=null;viewedUnit='';page=0;method='all';notice='';sharedRoute='';
+    query=dataset?.org.name||suggestedUnits[0]||'';chosenYear=dataset?.year||new Date().getFullYear();
+  }
   const datasetKey=d=>(d.org.workspace||d.org.id)+'/'+d.year;
   function write(key,value){try{localStorage.setItem(base+key,JSON.stringify(value));return true;}catch{saveError='浏览器存储不足或不可用。当前结果仅留在本页，请及时导出。';return false;}}
   function persist() {
@@ -94,7 +129,7 @@
     const {records,...saved}=dataset;
     if(!write('work/'+key,saved))return;
     recent=[{key,title:dataset.org.name+' · '+dataset.year},...recent.filter(r=>r.key!==key)];
-    write('recent',recent);write('last',key);
+    write('recent',recent);write('last',key);write('lastContext',contextKey);
   }
   function workKey(r) {return r.doi?'doi:'+doiOf(r.doi):r.pmid?'pmid:'+pmidOf(r.pmid):r.id;}
   function linesFor(r,org) {
@@ -164,26 +199,39 @@
     if(match(dataset))return;
     for(const row of recent.filter(x=>x.key.endsWith('/'+y))){
       const saved=read('work/'+row.key,null);
-      if(match(saved)){dataset=hydrate(saved);query=dataset.org.name;chosenYear=dataset.year;method='all';page=0;notice='已恢复本机保存的机构年度结果。';write('last',row.key);draw();return;}
+      if(match(saved)){dataset=hydrate(saved);query=dataset.org.name;chosenYear=dataset.year;method='all';page=0;notice='已恢复本机保存的机构年度结果。';write('last',row.key);write('lastContext',contextKey);draw();return;}
     }
     if(dataset&&(dataset.year!==+y||!aliases(dataset.org).includes(norm(org.name))))dataset=null;
     query=org.name;chosenYear=+y;fetchYear(org,+y,false,'epmc');
   }
   function render() {return '<div id="claims-v3" class="claims-v3"></div>';}
-  function mount(container) {
+  function mount(container,{scope}={}) {
     ui=container.matches?.('#claims-v3')?container:container.querySelector('#claims-v3');
     if(!ui)return;
+    applyContext(scope);
+    const mounted=ui;
     ui.onclick=click;ui.onchange=change;ui.onsubmit=submit;
     draw();openShared();
+    function updated(event){
+      const latest=event.detail?.scope,holder=mounted.querySelector('[data-c-unit-holder]');
+      if(!latest||!holder)return;
+      const next=scopeUnits(latest);
+      if(next.length===suggestedUnits.length&&next.every((name,i)=>name===suggestedUnits[i]))return;
+      suggestedUnits=next;holder.innerHTML=unitPicker();holder.hidden=!next.length;
+    }
+    container.addEventListener?.('atlas:workspace-update',updated);
+    return ()=>{container.removeEventListener?.('atlas:workspace-update',updated);if(ui===mounted){if(active)sharedRoute='';invalidate();ui=null;}};
   }
+  function unitPicker(){return '<label>档案中的相关单位<select data-c="unit"><option value="">选择单位</option>'+suggestedUnits.map((name,i)=>'<option value="'+i+'">'+esc(name)+'</option>').join('')+'</select></label>';}
   function draw() {
     if(!ui?.isConnected)return;
-    const header='<div class="page-head"><div><h1>机构年度认领</h1><p>按发表时作者地址核查机构成果，匹配名册并记录人工确认。</p></div></div>';
+    const header='<div class="page-head"><div><h1>机构年度认领</h1><p>'+(subjectLabel?esc(subjectLabel)+'。':'')+'按所选机构和发表年份统计全机构成果。</p></div></div>';
+    const units='<div class="claim-tools" data-c-unit-holder'+(suggestedUnits.length?'':' hidden')+'>'+unitPicker()+'</div>';
     const search='<form class="claim-picker panel" data-cform="search"><label>机构名称或 OpenAlex 机构 ID<input name="org" required value="'+esc(query)+'" placeholder="例如：南方医院"></label><label>发表年份<input name="year" type="number" required min="1500" max="2100" value="'+esc(chosenYear)+'"></label><button class="solid" '+(active?'disabled':'')+'>查找 OpenAlex 机构</button><button value="epmc" class="outline" '+(active?'disabled':'')+'>按地址查 Europe PMC</button></form>';
     const options=choices.length?'<div class="panel claim-list"><h3>选择署名机构</h3>'+choices.map((c,i)=>'<button class="outline" data-inst="'+i+'">'+esc(c.name)+' · '+esc(c.affiliation||c.id)+'</button>').join(' ')+'</div>':'';
     const recentMenu='<section class="claim-tools"><button class="outline" data-c="roster">导入人员名册 CSV</button><button class="linkbtn" data-c="template">下载名册模板</button>'+(recent.length?'<label>恢复年度记录 <select data-c="restore"><option value="">选择…</option>'+recent.map((r,i)=>'<option value="'+i+'">'+esc(r.title)+'</option>').join('')+'</select></label>':'')+'<input hidden data-c="file" type="file" accept=".csv,text/csv"></section>';
     const noticeBox='<p role="status" class="claim-note">'+esc(notice)+(saveError?'<strong> '+esc(saveError)+'</strong>':'')+'</p>';
-    ui.innerHTML=header+search+recentMenu+'<p class="claim-help">名册 '+roster.length+' 行，仅保存在本浏览器。每段任职可独占一行，复用同一 staff_id，填写机构、起止年份和署名别名。Europe PMC 可直接用英文机构地址检索，支持输入“南方医院”。仅同校或同城不足以确认医院署名。</p>'+options+noticeBox+(dataset?results():'')+(active?'<button class="outline" data-c="stop">停止本次请求</button>':'');
+    ui.innerHTML=header+units+search+recentMenu+'<p class="claim-help">名册 '+roster.length+' 行，仅保存在本浏览器。每段任职可独占一行，复用同一 staff_id，填写机构、起止年份和署名别名。Europe PMC 可直接用英文机构地址检索，支持输入“南方医院”。仅同校或同城不足以确认医院署名。</p>'+options+noticeBox+(dataset?results():'')+(active?'<button class="outline" data-c="stop">停止本次请求</button>':'');
   }
   function results() {
     const d=dataset, rows=d.records.map(r=>classify(r,d.org)), linked=rows.filter(x=>x.lines.length), picked=rows.filter(x=>x.claims.length), included=rows.filter(x=>x.included), first=included.filter(x=>x.firstUnit===true), nonfirst=included.filter(x=>x.firstUnit===false);
@@ -399,9 +447,14 @@
   }
   async function change(e) {
     const el=e.target;
+    if(el.dataset.c==='unit'&&el.value!==''){
+      const name=suggestedUnits[Number(el.value)];
+      if(name){const selectedYear=ui.querySelector('[name=year]');if(selectedYear?.validity.valid)chosenYear=Number(selectedYear.value);
+        invalidate();query=name;choices=[];dataset=null;reviewing=null;viewedUnit='';page=0;notice='';draw();}
+    }
     if(el.dataset.c==='restore'&&el.value!==''){
       const r=recent[Number(el.value)], old=r&&hydrate(read('work/'+r.key,null));
-      if(old){invalidate();dataset=old;query=old.org.name;chosenYear=old.year;page=0;choices=[];method='all';reviewing=null;notice='已恢复本机年度记录。';write('last',r.key);draw();}
+      if(old){invalidate();dataset=old;query=old.org.name;chosenYear=old.year;page=0;choices=[];method='all';reviewing=null;notice='已恢复本机年度记录。';write('last',r.key);write('lastContext',contextKey);draw();}
     }
     if(el.dataset.c==='filter'){method=el.value;page=0;reviewing=null;draw();}
     if(el.dataset.c==='file'&&el.files[0]){

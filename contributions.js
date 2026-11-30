@@ -29,8 +29,8 @@
     if (value !== null) return value;
     if (!Array.isArray(row.roles)) return null;
     if (row.roles.includes('cocorresponding')) return false;
-    if (row.roleUnknown !== false) return null;
-    return row.roles.includes('corresponding');
+    if (!row.roles.includes('corresponding') && row.roleKnown?.corresponding === true) return false;
+    return row.roleUnknown === false ? row.roles.includes('corresponding') : null;
   }
 
   function recordsInScope(rows) {

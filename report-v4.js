@@ -20,6 +20,7 @@
   function documentId(r){return String(r.doi||r.pmid||r.openAlexId||r.id||"").toLowerCase();}
   function identity(s){
     if(s.archiveId)return s.archiveId;
+    if(s.candidate?.snapshotKey)return "curated:"+s.candidate.snapshotKey;
     if(s.kind==="case"&&s.mode==="author")return "curated:zhong-cardiff";
     if(s.kind==="sample")return "sample:"+s.mode;
     return s.candidate?.id ? [s.mode,s.candidate.provider||s.kind,s.candidate.id].join(":") : "";
@@ -27,12 +28,21 @@
   function make(scope){
     const input=scope.records||[], rows=input.filter(r=>r.title&&!r.excluded&&!r.identityPending&&r.identityStatus!=="review");
     const docs=rows.map(r=>({id:documentId(r),title:r.title,year:r.year||"",journal:r.journal||"",roles:(r.roles||[]).map(k=>roleNames[k]).filter(Boolean),
-      unknown:r.roleUnknown===true,citations:latest(r.citationEvidence),sources:r.sources?.length?r.sources:[r.source].filter(Boolean),url:href(r.url||r.evidenceUrl||(r.doi?"https://doi.org/"+r.doi:"")),index:window.AtlasCN?.labels(r).map(x=>[x.label,x.edition].filter(Boolean).join(" "))||[]}));
+      unknown:r.roleUnknown===true,roleKnown:r.roleKnown,roleEvidenceUrl:href(r.roleEvidenceUrl||((r.roleKnown?.first||r.roleKnown?.corresponding)&&r.evidenceUrl)),citations:latest(r.citationEvidence),sources:r.sources?.length?r.sources:[r.source].filter(Boolean),url:href(r.url||r.evidenceUrl||(r.doi?"https://doi.org/"+r.doi:"")),index:window.AtlasCN?.labels(r).map(x=>[x.label,x.edition].filter(Boolean).join(" "))||[]}));
     return {at:asOf(),name:scope.displayName||scope.name,key:identity(scope),docs,span:scope.liveYear||"全部年份",pending:input.filter(r=>r.identityPending&&!r.excluded).length,excluded:input.filter(r=>r.excluded).length,sourceNote:scope.note||scope.source||"",score:window.AtlasScorecardV4.summary(input, asOf())};
+  }
+  function roleCell(p) {
+    const labels=[...p.roles];
+    if(p.roleKnown&&p.unknown){
+      if(!p.roleKnown.first&&!labels.some(x=>x==="首位"||x==="共一"))labels.push("一作待核");
+      if(!p.roleKnown.corresponding&&!labels.some(x=>x==="通讯"||x==="共通"))labels.push("通讯待核");
+    }
+    const text=esc(labels.join("、")||(p.unknown?"署名待核":"其他署名"));
+    return p.roleEvidenceUrl ? text+' <small><a href="'+esc(p.roleEvidenceUrl)+'" target="_blank" rel="noopener noreferrer">署名依据</a></small>' : text;
   }
   function bibliography(data){
     if(!data.docs.length)return "<p>当前档案尚无已核实归属的论文。</p>";
-    return '<div class="r4-overflow"><table><thead><tr><th>论文与出处</th><th>署名</th><th>引用量及取数日期</th><th>收录</th></tr></thead><tbody>'+data.docs.map(p=>'<tr><td><b>'+(p.url?'<a href="'+esc(p.url)+'" target="_blank" rel="noopener noreferrer">'+esc(p.title)+'</a>':esc(p.title))+'</b><small>'+esc([p.year,p.journal].filter(Boolean).join(" · "))+'</small></td><td>'+esc(p.roles.join("、")||(p.unknown?"待核":"其他署名"))+'</td><td>'+ (p.citations.length?p.citations.map(c=>esc(c.source)+' '+fmt(c.count)+'<small>'+esc(c.observedAt||"取数日期未记录")+'</small>').join(""):"待补")+'</td><td>'+esc(p.sources.concat(p.index).join(" · ")||"待补")+'</td></tr>').join("")+'</tbody></table></div>';
+    return '<div class="r4-overflow"><table><thead><tr><th>论文与出处</th><th>署名</th><th>引用量及取数日期</th><th>收录</th></tr></thead><tbody>'+data.docs.map(p=>'<tr><td><b>'+(p.url?'<a href="'+esc(p.url)+'" target="_blank" rel="noopener noreferrer">'+esc(p.title)+'</a>':esc(p.title))+'</b><small>'+esc([p.year,p.journal].filter(Boolean).join(" · "))+'</small></td><td>'+roleCell(p)+'</td><td>'+ (p.citations.length?p.citations.map(c=>esc(c.source)+' '+fmt(c.count)+'<small>'+esc(c.observedAt||"取数日期未记录")+'</small>').join(""):"待补")+'</td><td>'+esc(p.sources.concat(p.index).join(" · ")||"待补")+'</td></tr>').join("")+'</tbody></table></div>';
   }
   function history(){
     try {const list=JSON.parse(localStorage.getItem(storageKey));return Array.isArray(list)?list.filter(s=>s&&Array.isArray(s.ids)):[];}catch{return [];}

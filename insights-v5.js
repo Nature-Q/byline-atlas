@@ -12,6 +12,11 @@
   }
   const categories = ["中国科学院院士","中国工程院院士","国家杰出青年科学基金获得者","美国国家科学院院士","其他国家科学院或工程院院士"];
   const dbKey = "atlas-coauthor-evidence-v5";
+  function subjectKey(scope) {
+    const c=scope.candidate || {};
+    return c.snapshotKey || c.scholarId || c.orcid || scope.scholarProfileId || scope.archiveId ||
+      (c.id ? c.provider + "/" + c.id : [scope.kind,norm(scope.name),norm(scope.affiliation)].join("|"));
+  }
   function readEvidence() {
     try { return list(JSON.parse(localStorage.getItem(dbKey) || "[]")); } catch { return []; }
   }
@@ -46,6 +51,13 @@
     if(aa.filter(a=>a.isTarget).length!==1) return [];
     return [...new Set(aa.filter(a=>!a.isTarget && a.name).map(a=>a.name.trim()))];
   }
+  function unitKey(unit) {
+    const name=norm(typeof unit==="string"?unit:unit?.name||unit?.display_name);
+    if(!name)return "";
+    if(/^(?:北京大学|peking university)/u.test(name) && !/医院|hospital/i.test(name))return "peking university";
+    if(/^(?:大阪大学|osaka university|the university of osaka)/u.test(name) && !/病院|hospital/i.test(name))return "the university of osaka";
+    return name;
+  }
   function team(p) {
     const c=p.contribution || {}, aa=list(p.byline);
     const names=authorNames(p);
@@ -54,8 +66,8 @@
       (aa.some(a=>a.position==="last") || p.bylineComplete===true)));
     const size=complete ? names.length+1 : null;
     // On partially indexed bylines two identified institutions establish a positive lower bound.
-    const unitKeys=aa.map(a=>list(a.institutions).map(i=>norm(typeof i==="string"? i:i.name||i.display_name)).filter(Boolean));
-    const knownUnits=Array.isArray(c.institutions)&&c.institutions.length ? new Set(c.institutions.map(norm).filter(Boolean)).size : null;
+    const unitKeys=aa.map(a=>list(a.institutions).map(unitKey).filter(Boolean));
+    const knownUnits=Array.isArray(c.institutions)&&c.institutions.length ? new Set(c.institutions.map(unitKey).filter(Boolean)).size : null;
     const institutions=new Set(unitKeys.flat()).size;
     const fullByline=complete && aa.length===size;
     const multi=knownUnits>=2 || institutions>=2 ? true :
@@ -63,7 +75,8 @@
     const countryKeys=aa.map(a=>list(a.countries).map(norm).filter(Boolean));
     const countries=new Set(countryKeys.flat()).size;
     const crossBorder=countries>=2 ? true : fullByline && countryKeys.every(u=>u.length) && countries===1 ? false : null;
-    return {names,complete,size,multi,crossBorder};
+    const indexed=window.AtlasBylineUnitsV8?.lookup(p.doi);
+    return {names,complete,size,multi:indexed?.multi??multi,crossBorder:indexed?.crossBorder??crossBorder,indexed};
   }
   function verifiedEntry(e,r) {
     return e && categories.includes(e.category) && authorNames(r).some(n=>norm(n)===norm(e.name)) &&
@@ -77,8 +90,8 @@
       const design=triAnd(c.conceptualization,c.methodology);
       const beyond=triAnd(lead,typeof c.mentorCoauthored==="boolean" ? !c.mentorCoauthored:null);
       let sole=typeof c.soleCorresponding==="boolean"?c.soleCorresponding:null;
-      if(sole===null && (list(p.roles).includes("cocorresponding") || (p.roleUnknown===false && !list(p.roles).includes("corresponding"))))sole=false;
-      const strengths=[...list(p.distinctions).map(x=>({...x,manual:false})),...local.filter(x=>x.paper===paperKey(p) && x.subject===norm(scope.name)).map(x=>({...x,manual:true}))].filter(e=>verifiedEntry(e,p));
+      if(sole===null && (list(p.roles).includes("cocorresponding") || ((p.roleKnown?.corresponding===true || p.roleUnknown===false) && !list(p.roles).includes("corresponding"))))sole=false;
+      const strengths=[...list(p.distinctions).map(x=>({...x,manual:false})),...local.filter(x=>x.paper===paperKey(p) && (x.subjectKey ? x.subjectKey===subjectKey(scope) : x.subject===norm(scope.name))).map(x=>({...x,manual:true}))].filter(e=>verifiedEntry(e,p));
       return {p,lead,design,beyond,sole,team:team(p),strengths,rank:ranked?.(p,edition)||{},type:norm(p.workType)};
     });
     const ind=[["构思与方法均有本人贡献",40,"design"],["本人唯一通讯",30,"sole"],["本人主导且博士导师均未联署",30,"beyond"]].map(([s,w,k])=>component(s,w,details.map(d=>d[k])));
@@ -98,7 +111,7 @@
     return '<article class="ins5-card"><h3>'+title+'</h3><strong>'+esc(result.text)+'</strong><small> / 100</small><ul>'+parts.map(x=>'<li>'+x.label+' · '+x.weight+'%<br><small>符合 '+x.yes+' 篇，已判定 '+x.known+'/'+x.n+' 篇</small></li>').join("")+'</ul><p>'+extra+'</p></article>';
   }
   function distinctionTable(d) {
-    const rows=d.details.flatMap(row=>row.strengths.map(e=>'<li>'+esc(e.name)+' · '+esc(e.category)+'（'+esc(e.year)+' 年） · '+link(e.bylineSource,row.p.short||row.p.title)+' · '+link(e.source,"当选或获资助公告")+' · '+link(e.identitySource,"身份匹配依据")+' · '+(!row.p.year?"论文年份待核":+row.p.year>+e.year?"发表年已获称号":+row.p.year===+e.year?"与论文同年，先后待核":"发表早于获称号年份")+(e.manual?' · 本机人工登记 <button type="button" class="outline" data-ins5-remove="'+esc(JSON.stringify([e.subject,e.paper,norm(e.name),e.category]))+'">撤销登记</button>':'')+'</li>'));
+    const rows=d.details.flatMap(row=>row.strengths.map(e=>'<li>'+esc(e.name)+' · '+esc(e.category)+'（'+esc(e.year)+' 年） · '+link(e.bylineSource,row.p.short||row.p.title)+' · '+link(e.source,"当选或获资助公告")+' · '+link(e.identitySource,"身份匹配依据")+' · '+(!row.p.year?"论文年份待核":+row.p.year>+e.year?"发表年已获称号":+row.p.year===+e.year?"与论文同年，先后待核":"发表早于获称号年份")+(e.manual?' · 本机人工登记 <button type="button" class="outline" data-ins5-remove="'+esc(JSON.stringify([e.subjectKey||e.subject,e.paper,norm(e.name),e.category]))+'">撤销登记</button>':'')+'</li>'));
     return rows.length?'<ul>'+rows.join("")+'</ul>':'<p>暂无已关联的院士或杰青共同署名证据，实际合作情况未知。</p>';
   }
   function paperRanks(journals) {
@@ -126,15 +139,21 @@
       feature("学术独立性（论文贡献）",d.indScore,d.ind,"三个分项均按当前成果计算。主导包括第一、共同第一、通讯及共同通讯作者。")+
       feature("高分区主导发表率",d.pubScore,d.publication,"分母为已归属的期刊论文和综述，统一对照 "+edition+" 版目录。")+
       feature("学术资源整合（跨机构合作）",d.resourceScore,d.resources,"用联署单位和作者角色描述可观察合作。双聘作者亦可能产生跨机构署名。经费、设备及数据获取能力需另行调查。")+
-      '</div><details><summary>一区、二区 Top 与 JCR 逐篇明细</summary><p>'+summary+'。Top 为相应分区的子集；JCR 按学科分别列出。当前 '+j.length+' 篇期刊成果中，'+j.filter(x=>x.rank.cas).length+' 篇已匹配中科院大类。</p>'+paperRanks(j)+'</details>'+
+      '</div>'+unitEvidence(d)+'<details><summary>一区、二区 Top 与 JCR 逐篇明细</summary><p>'+summary+'。Top 为相应分区的子集；JCR 按学科分别列出。当前 '+j.length+' 篇期刊成果中，'+j.filter(x=>x.rank.cas).length+' 篇已匹配中科院大类。</p>'+paperRanks(j)+'</details>'+
       '<details><summary>独立性逐篇依据</summary><ul>'+d.details.map(x=>'<li>'+link(x.p.contribution?.evidenceUrl||x.p.contribution?.creditSourceUrl||x.p.evidenceUrl||x.p.url,x.p.short||x.p.title)+' · 构思和方法 '+tf(x.design)+' · 唯一通讯 '+tf(x.sole)+' · 导师未联署且本人主导 '+tf(x.beyond)+(x.p.contribution?.mentorEvidenceUrl?' · '+link(x.p.contribution.mentorEvidenceUrl,"导师依据"):'')+'</li>').join("")+'</ul></details>'+
       '<details open><summary>团队规模、伙伴集中度与院士／杰青合作</summary><p>完整作者名单 '+complete.length+'/'+n+' 篇。'+(complete.length?'其中十人及以上团队 '+complete.filter(x=>x.team.size>=10).length+' 篇。':'团队规模未知。')+(top?'最常出现的合作者 '+esc(ties.slice(0,5).join("、"))+(ties.length>5?' 等 '+ties.length+' 位':'')+'，分别共同署名 '+top[1]+'/'+complete.length+' 篇。':'')+'按署名拼写归并，可能存在同名与拼写变体。公开联署只能支持论文合作。团队规模及称号均不参与加分。</p>'+distinctionTable(d)+'</details>'+form(d)+'</section>';
+  }
+  function unitEvidence(d) {
+    const known=d.details.filter(x=>x.team.indexed);
+    if(!known.length)return '';
+    const rows=known.map(x=>'<li>'+link(x.team.indexed.url,x.p.short||x.p.title)+' · '+esc(x.team.indexed.institutions.join('、'))+' · '+esc(x.team.indexed.countries.join('、'))+'</li>');
+    return '<details><summary>逐篇查看合作单位依据（'+known.length+' 篇）</summary><p>按 DOI 和题名匹配公开书目，核对作者地址与机构名称。完整地址支持同一机构的判定；明确出现两家机构或两个国家和地区即可确认跨机构或跨境署名。</p><ul>'+rows.join('')+'</ul></details>';
   }
   function mount(main,records,scope={}) {
     const root=main.querySelector(".ins5"); if(!root)return;
     root.querySelectorAll("[data-ins5-remove]").forEach(btn=>{btn.onclick=()=>{
       const key=btn.dataset.ins5Remove;
-      const kept=readEvidence().filter(e=>JSON.stringify([e.subject,e.paper,norm(e.name),e.category])!==key);
+      const kept=readEvidence().filter(e=>JSON.stringify([e.subjectKey||e.subject,e.paper,norm(e.name),e.category])!==key);
       try{localStorage.setItem(dbKey,JSON.stringify(kept));}catch{btn.textContent="本机保存失败";return;}
       root.outerHTML=render(records,scope);mount(main,records,scope);
     };});
@@ -147,9 +166,9 @@
       event.preventDefault();
       const p=byKey.get(f.elements.paper.value);
       if(!p)return;
-      const e={...Object.fromEntries(new FormData(f)),paper:paperKey(p),subject:norm(scope.name),bylineSource:p.evidenceUrl||p.url};
+      const e={...Object.fromEntries(new FormData(f)),paper:paperKey(p),subject:norm(scope.name),subjectKey:subjectKey(scope),bylineSource:p.evidenceUrl||p.url};
       if(!verifiedEntry(e,p)){f.querySelector("span").textContent="请核对年份并填写两个可访问的 HTTPS 来源。";return;}
-      const kept=readEvidence().filter(x=>!(x.paper===e.paper&&x.subject===e.subject&&x.category===e.category&&norm(x.name)===norm(e.name)));
+      const kept=readEvidence().filter(x=>!(x.paper===e.paper&&(x.subjectKey ? x.subjectKey===e.subjectKey : x.subject===e.subject)&&x.category===e.category&&norm(x.name)===norm(e.name)));
       try{localStorage.setItem(dbKey,JSON.stringify([...kept,e]));}catch{f.querySelector("span").textContent="本机保存失败。";return;}
       root.outerHTML=render(records,scope);mount(main,records,scope);
     };

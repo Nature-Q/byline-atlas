@@ -72,7 +72,7 @@
       const rows = [...ids].flatMap(id => catalogue.get(id + "|" + year) || []);
       const topEntry = builtin && year === 2025 && tops2025.get(builtin.issn[0]);
       if (builtin) {
-        rows.push({...builtin.cas,scope:"major",system:"CAS",top:topEntry?.[0],topSource:topEntry?.[1]});
+        if (builtin.cas) rows.push({...builtin.cas,scope:"major",system:"CAS",top:builtin.cas.top ?? topEntry?.[0],topSource:builtin.cas.source && typeof builtin.cas.top === "boolean" ? builtin.cas.source : topEntry?.[1]});
         rows.push(...builtin.jcr.map(r => ({...r,system:"JCR",source:builtin.jcrSource})));
       }
       const major = rows.filter(r => r.system === "CAS" && categoryScope(r) === "major");

@@ -34,7 +34,7 @@
   function roleOf(row,k) {
     const roles = array(row.roles);
     if (roles.includes(k) || roles.includes("co"+k)) return true;
-    return row.roleUnknown===false && Array.isArray(row.roles) ? false : null;
+    return (row.roleKnown?.[k]===true || row.roleUnknown===false) && Array.isArray(row.roles) ? false : null;
   }
   function canonicalDOI(raw) {
     const s = text(raw).replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/i,"").toLowerCase();
@@ -93,7 +93,10 @@
     const sources=new Set(["Google Scholar","OpenAlex"]);
     for(const duplicates of groups.values()) {
       const r=duplicates[0],years=new Set(duplicates.map(d=>publicationYear(d.year)).filter(Boolean)),y=years.size===1?[...years][0]:null;
-      if(y && y>year)continue;
+      // A publisher can release a work before its assigned issue year.
+      if(y && y>year && !duplicates.some(item=>[item.publishedOnline,item.availableBy].some(value=>{
+        const day=dayOf(value); return day && day<=date;
+      })))continue;
       const first=combineRole(duplicates,"first"), corresponding=combineRole(duplicates,"corresponding");
       const roles={first,corresponding,both:first===false||corresponding===false?false:first&&corresponding?true:null,
         either:first===true||corresponding===true?true:first===false&&corresponding===false?false:null};

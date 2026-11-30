@@ -156,6 +156,7 @@
       if(matches.filter(Boolean).length!==1)continue;
       const d=doi(item.DOI);if(!d)continue;
       const url="https://doi.org/"+d, byline=people.map((n,i)=>({name:n,isTarget:matches[i],position:i===0?"first":i===people.length-1?"last":"middle",
+        orcid:clean(contributors[i].ORCID).replace(/^https?:\/\/orcid\.org\//i,""),
         affiliations:(contributors[i].affiliation||[]).map(o=>clean(o.name)).filter(Boolean),institutions:[]}));
       const count=item["is-referenced-by-count"],yearVal=year(item.published?.["date-parts"]?.[0]?.[0]);
       rows.push({id:"cr:"+d,title:paperTitle,journal:paperJournal,doi:d,url,year:yearVal,issn:item.ISSN||[],workType:"article",firstUnit:null,
@@ -166,7 +167,8 @@
     const total=body["total-results"];return {rows,total,scanned:body.items.length,more:body.items.length===40&&(!Number.isFinite(total)||start+40<total)};
   }
   function render(scope={}){
-    const who=scope.displayName||scope.name||"",cnName=clean(who).match(/[\u3400-\u9fff]{2,8}/)?.[0]||"";
+    const who=scope.displayName||scope.name||"",aliases=[scope.name,...(scope.candidate?.aliases||[])];
+    const cnName=aliases.map(clean).find(n=>/^[\u3400-\u9fff·]{2,12}$/.test(n))||clean(who).match(/[\u3400-\u9fff]{2,8}/)?.[0]||scope.name||"";
     return '<div class="cn-index" data-cn-index><header class="page-head"><div><h1>中文文献与期刊收录</h1><p>以知网题录补全中文成果，按论文发表年核对核心期刊目录。</p></div></header>'+
       (scope.mode==="institution"?'<section class="panel"><p>当前是机构档案。请选定一位学者后补充其个人书目。</p><a href="#search">查找学者</a></section>':'<section class="panel"><h2>查找 '+esc(who||"当前学者")+' 的中文论文</h2>'+
       '<p>在知网高级检索中选择“作者”，可用“作者单位”缩小范围。在结果中勾选论文，导出 RefWorks 或 EndNote 后导入。</p><p>'+link(refs.cnki,"打开中国知网高级检索 ↗")+'</p>'+
@@ -255,7 +257,8 @@
         if(action==="merge"){
           if(typeof onMerge!=="function")throw Error("当前工作区无法写入档案。");
           const count=stage.length;if(!count)return;
-          await onMerge(stage.slice());rows=merge(rows,stage);stage=[];drawStage();draw();stat("imports","已提交 "+count+" 条候选，档案中的同篇论文按证据合并。");return;
+          const saved=await onMerge(stage.slice());if(!root.isConnected)return;
+          rows=Array.isArray(saved)?saved.slice():merge(rows,stage);stage=[];drawStage();draw();stat("imports","已提交 "+count+" 条候选，档案中的同篇论文按证据合并。");return;
         }
         if(action==="live"||action==="more"){await live(action==="more");return;}
         if(action==="clear"){stage=[];stagePage=0;drawStage();return;}
@@ -269,7 +272,13 @@
         }
       }catch(err){stat(action==="live"||action==="more"?"live":"imports",err.message);}
     });
-    draw();return ()=>{controller?.abort();};
+    function updateScope(event){
+      const latest=event.detail?.scope;
+      if(!Array.isArray(latest?.records))return;
+      rows=latest.records.slice();draw();
+    }
+    container.addEventListener("atlas:workspace-update",updateScope);
+    draw();return ()=>{controller?.abort();container.removeEventListener("atlas:workspace-update",updateScope);};
   }
   window.AtlasCN=Object.freeze({render,mount,parse,catalogRows,labels,lookup});
 })();

@@ -12,6 +12,7 @@
   let filter = "all", page = 0, reviewRow = null, attachMode = false, proposed = null, latestMount = null;
   let liveReading = false;
   let directorySources=[], searchController=null, paperController=null, lastSharedQuery="";
+  let publishWorkspace=null;
   let searchingForNew=false;
   let scholarUrl = "", relayUrl = window.AtlasScholarConfig?.relayUrl || "", importText = "", scholarBusy = false, submittedName="", aiPrompt="";
   const directory = name => "https://scholar.google.com/citations?hl=zh-CN&view_op=search_authors&mauthors="+encodeURIComponent(name);
@@ -73,6 +74,46 @@
       const z=window.AtlasZhong; return {name:z.name,affiliation:z.affiliation,candidate:c,records:structuredClone(z.records),source:z.source,note:z.note};
     }
     return c.snapshotKey?window.AtlasNamesakesV6?.scope(c):null;
+  }
+  function snapshotDraft(candidate, known, selectedYear=""){
+    const selected=emptyDraft(candidate,selectedYear);
+    if(!known)return selected;
+    selected.snapshotEdition="2026-12-01-roles-1";
+    for(const field of ["displayName","affiliation","catalog","sourceUrl","website","scholarUrl","profileSources","profileMetrics","verifiedOn"]){
+      if(known[field]!=null)selected[field]=structuredClone(known[field]);
+    }
+    selected.scholarProfileId=candidate.scholarId||known.scholarProfileId||"";
+    selected.records=structuredClone(known.records.filter(row=>!selectedYear||String(row.year)===String(selectedYear)));
+    selected.total=selected.records.length;selected.source=known.source||selected.source;selected.note=known.note||"";
+    selected.selectionSource=[known.source,known.verifiedOn&&"书目核对 "+known.verifiedOn,selected.records.length+" 条可直接查看"].filter(Boolean).join(" · ");
+    selected.snapshotCoverage={source:known.source||"已核查书目",status:"imported",scanned:selected.records.length,message:known.note||""};
+    selected.sourceCoverage=[selected.snapshotCoverage];
+    return selected;
+  }
+  function linkedSnapshot(params){
+    const name=params.get("q")?.trim(),raw=(params.get("orcid")||"").trim().toUpperCase();
+    if(!name||name.length>600)return null;
+    const sid=scholarId(name);
+    if(!sid&&!/^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/.test(raw))return null;
+    const person=instantCandidates(name,"").find(c=>sid?c.scholarId===sid:orcid(c)===raw);
+    const known=person&&snapshotFor(person);
+    return known?snapshotDraft(person,known):null;
+  }
+  function upgradeWorkspace(saved){
+    if(saved?.mode!=="author"||saved.snapshotEdition==="2026-12-01-roles-1"||!saved.candidate)return saved;
+    let candidate=saved.candidate;
+    if(!candidate.snapshotKey){
+      const sid=candidate.scholarId||saved.scholarProfileId,oid=orcid(candidate);
+      if(!sid&&!oid)return saved;
+      candidate=instantCandidates(saved.name,"").find(c=>sid&&sid===c.scholarId||oid&&oid===orcid(c));
+      if(!candidate)return saved;
+    }
+    const known=snapshotFor(candidate);
+    if(!known)return saved;
+    const checked=snapshotDraft(candidate,known,saved.liveYear);
+    const records=engine().merge(checked.records,saved.records);
+    return {...saved,...checked,records,total:records.length,archiveId:saved.archiveId,
+      providers:saved.providers||[],scholarImports:saved.scholarImports||[],scholarLive:saved.scholarLive||null};
   }
   function instantCandidates(raw,org){
     const q=fullName(raw),id=scholarId(raw),matches=[];
@@ -194,25 +235,30 @@
   }
   const storageKey="byline-atlas-federated-draft-v1";
   function storeDraft(){
+    if(publishWorkspace){
+      if(!draft.archiveId)window.AtlasAuthorID?.assign(draft);
+      publishWorkspace(scopeFromDraft());
+      return;
+    }
     try {localStorage.setItem(storageKey,JSON.stringify(draft));}
     catch {tell(notice+" 当前浏览器存储空间不足，本次工作仍保留在此页面。");}
   }
-  function restoreDraft(){
+  function legacyWorkspace(){
     try {
       const d=JSON.parse(localStorage.getItem(storageKey));
-      if(d?.kind==="federated" && d.candidate && Array.isArray(d.records) && Array.isArray(d.providers) && Array.isArray(d.scholarImports)){draft=d;resolve(d);}
+      if(d?.kind==="federated" && d.mode==="author" && d.candidate && Array.isArray(d.records) && Array.isArray(d.providers) && Array.isArray(d.scholarImports))return d;
     } catch {}
+    return null;
   }
   function syncScope(scope){
-    if(scope?.kind!=="federated" || scope.mode!=="author" || !Array.isArray(scope.records))return false;
-    if(!draft)restoreDraft();
-    if(!draft || String(scope.liveYear||"")!==String(draft.liveYear||""))return false;
-    const isSame=scope.archiveId && draft.archiveId ? scope.archiveId===draft.archiveId :
-      Boolean(scope.candidate?.id && scope.candidate.id===draft.candidate?.id && scope.candidate.provider===draft.candidate.provider);
-    if(!isSame)return false;
-    draft.records=structuredClone(scope.records);
-    if(scope.archiveId)draft.archiveId=scope.archiveId;
-    storeDraft();return true;
+    paperController?.abort();paperController=null;run++;loading=false;
+    const before=draft;
+    draft=scope?.kind==="federated"&&scope.mode==="author"&&Array.isArray(scope.records)?structuredClone(scope):null;
+    if(!draft||!before||authorKey(before.candidate)!==authorKey(draft.candidate)){
+      candidates=[];attachMode=false;proposed=null;searchingForNew=false;submittedName="";notice="";error=false;
+      query=draft?.name||"";unit="";year=draft?.liveYear||"";scholarUrl="";aiPrompt="";importText="";filter="all";page=0;reviewRow=null;
+    }
+    return Boolean(draft);
   }
   function orcid(c){
     const ids=[c?.requestedOrcid,c?.orcid,...(c?.observedOrcids||[])].map(v=>String(v||"").match(/\d{4}-\d{4}-\d{4}-\d{3}[\dX]/i)?.[0]?.toUpperCase()).filter(Boolean);
@@ -230,15 +276,20 @@
   function reviewOnly(rows,reason) {
     return rows.map(r=>({...r,identityPending:true,identityStatus:"review",identityBasis:"secondary-profile",identityEvidence:reason}));
   }
-  function mount(container,{onOpen,scope}={}){
+  function mount(container,{onOpen,onChange,scope}={}){
     const root=container.matches?.("[data-federated-search]")?container:container.querySelector("[data-federated-search]");
     if(!root || latestMount===root) return;
-    latestMount=root;run++;searching=false;loading=false;scholarBusy=false;
-    if(!draft) restoreDraft();
+    latestMount=root;searching=false;scholarBusy=false;
+    publishWorkspace=onChange?v=>{scope=onChange(v)||v;}:null;
+    if(!draft){
+      if(scope?.kind==="federated")syncScope(scope);
+      else if(!onChange)draft=legacyWorkspace();
+    }
     const part=k=>root.querySelector('[data-fs-region="'+k+'"]');
     const find=root.querySelector('[data-fs-form="find"]');
     const start=root.querySelector('[data-fs-form="start"]');
     const dir=root.querySelector('[data-fs-dir]');
+    if(draft&&!find.elements.person.value){query=draft.name;find.elements.person.value=query;start.elements.scholarName.value=query;}
     let debounce, composing=false;
     function cancelSearch(){clearTimeout(debounce);searchController?.abort();searchController=null;searching=false;}
     function localOptions(){
@@ -304,6 +355,8 @@
           function update(state){
             if(!current())return;
             candidates=appendCandidates(candidates,state.candidates);
+            const exact=sharedOrcid&&!attachMode&&candidates.find(c=>orcid(c)===sharedOrcid);
+            if(exact){selectCandidate(exact);return;}
             directorySources=state.sources||state.statuses||[];draw();
           }
           const result=await window.AtlasDirectoryV6.search(query,{affiliation:unit,signal:controller.signal,onUpdate:update});
@@ -328,7 +381,7 @@
         let baseline=d.records, liveScholar=null;
         const applyCoverage=items=>[...(items||[]),...(liveScholar?[liveScholar]:[])];
         function progress(bundle){
-          if(attempt!==run||d!==draft||!active(root)||controller.signal.aborted)return;
+          if(attempt!==run||d!==draft||controller.signal.aborted)return;
           const raw=Array.isArray(bundle.records)?bundle.records:[];
           const rows=provider.reviewNew?reviewOnly(raw,"补充档案来自 "+provider.candidate.name+"。同人线索："+provider.reason):raw;
           d.records=engine().merge(baseline,rows);resolve(d);
@@ -343,18 +396,18 @@
           liveScholar={source:label,status:"loading",scanned:0,message:"正在核对同一公开主页的最新可见记录。"};
           try{
             const fresh=await window.AtlasDirectoryV6.resolveScholar(id,{signal:controller.signal});
-            if(attempt!==run||d!==draft||!active(root)||controller.signal.aborted)return;
+            if(attempt!==run||d!==draft||controller.signal.aborted)return;
             if(fresh?.scholarId!==id||!fresh.sampleRecords?.length)throw Error("暂未取得该主页的公开论文。");
             pageRecords=fresh.sampleRecords.filter(r=>!d.liveYear||String(r.year)===String(d.liveYear));
             baseline=engine().merge(baseline,pageRecords);d.records=engine().merge(d.records,pageRecords);resolve(d);
             liveScholar={source:label,status:"ok",scanned:fresh.sampleRecords.length,message:"已读取同一作者主页可见的首页，书目与原有记录合并。",fetchedAt:new Date().toISOString()};
           }catch(e){liveScholar={source:label,status:"error",scanned:0,message:(e.message||"未能取得公开主页")+"。已保存的书目仍可查看。"};}
-          if(attempt===run && active(root)&&!controller.signal.aborted){
+          if(attempt===run && d===draft&&!controller.signal.aborted){
             provider.coverage=applyCoverage(provider.coverage.filter(r=>r.source!==label));storeDraft();draw();
           }
         };
         const [bundle]=await Promise.all([fast?window.AtlasQuickWorksV6.load(provider.candidate,{...opt,onUpdate:progress}):engine().load("author",provider.candidate,opt),readPage()]);
-        if(attempt!==run || d!==draft || !active(root)) return;
+        if(attempt!==run || d!==draft || controller.signal.aborted) return;
         const raw=Array.isArray(bundle.records)?bundle.records:[];
         const rows=provider.reviewNew?reviewOnly(raw,"补充档案来自 "+provider.candidate.name+"。同人线索："+provider.reason):raw;
         d.records=engine().merge(baseline,rows);resolve(d);
@@ -366,7 +419,7 @@
       } catch(e){
         if(attempt!==run||d!==draft)return;
         provider.failed=true;tell("这一批未能读取。"+(e.message||"请稍后重试。"),true);storeDraft();
-      } finally {if(attempt===run){loading=false;draw();}}
+      } finally {if(attempt===run){loading=false;paperController=null;draw();}}
     }
     function selectCandidate(c,reason=""){
       if(!c)return;
@@ -383,6 +436,7 @@
       } else {
         const known=snapshotFor(c), stored=draft, existing=stored&&stored.liveYear===year&&authorKey(stored.candidate)===authorKey(c)?stored:null;
         clearSelection(c,year);
+        if(known)draft=snapshotDraft(c,known,year);
         const cache=known?.records || c.sampleRecords || [];
         const rows=cache.filter(p=>!year||String(p.year)===String(year));
         if(existing){draft=existing;draft.candidate={...existing.candidate,...c};}
@@ -407,7 +461,7 @@
           const label=known?.source||c.sourceNames?.join(" · ")||providerLabel[c.provider]||"公开书目";
           draft.providers.push({candidate:c,nextCursor:null,coverage:[{source:label,status:"imported",scanned:rows.length,message:known?.note||"当前可查看的书目。"}]});
         }
-        submittedName="";storeDraft();post(rows.length?"已打开 "+draft.name+" 的论文清单。":"已选择 "+c.name+"。");
+        query=draft.name;find.elements.person.value=query;submittedName="";storeDraft();post(rows.length?"已打开 "+draft.name+" 的论文清单。":"已选择 "+c.name+"。");
         part("result").scrollIntoView({block:"start"});
         if(quick||validLegacy)readProvider(i===-1?draft.providers.length-1:i);
         return;
@@ -654,7 +708,7 @@
       switch(el.dataset.fsAction) {
         case "saved":return useScope();
         case "open":if(draft && onOpen){window.AtlasAuthorID?.assign(draft);storeDraft();onOpen(structuredClone(scopeFromDraft()));}return;
-        case "ask":if(draft && onOpen){window.AtlasAuthorID?.assign(draft);storeDraft();if(aiPrompt.trim())window.AtlasAIV3?.setDraft?.(aiPrompt.trim());onOpen(structuredClone(scopeFromDraft()),"ai");}return;
+        case "ask":if(draft && onOpen){window.AtlasAuthorID?.assign(draft);storeDraft();if(aiPrompt.trim())window.AtlasAIV3?.setDraft?.(aiPrompt.trim(),draft);onOpen(structuredClone(scopeFromDraft()),"ai");}return;
         case "enrich":return enrich(false);
         case "enrich-retry":return enrich(true);
         case "undo-batch":return applyBatch(true);
@@ -681,7 +735,7 @@
     }
     openSharedSearch();
     window.addEventListener("popstate",openSharedSearch);
-    return ()=>{window.removeEventListener("popstate",openSharedSearch);if(latestMount===root){cancelSearch();paperController?.abort();latestMount=null;run++;loading=false;scholarBusy=false;liveReading=false;}};
+    return ()=>{window.removeEventListener("popstate",openSharedSearch);if(latestMount===root){cancelSearch();latestMount=null;if(!paperController){run++;loading=false;}scholarBusy=false;liveReading=false;}};
   }
   function prefill(name,affiliation=""){
     query=String(name||"").trim().slice(0,200);
@@ -694,5 +748,5 @@
     if(start)start.elements.scholarName.value=query;
     const dir=latestMount.querySelector('[data-fs-dir]');if(dir)dir.href=directory(query);
   }
-  window.AtlasSearchV3={render,mount,syncScope,prefill};
+  window.AtlasSearchV3={render,mount,syncScope,prefill,linkedSnapshot,legacyWorkspace,upgradeWorkspace};
 })();

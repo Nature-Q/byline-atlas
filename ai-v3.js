@@ -65,7 +65,7 @@
   function localMessages(packet,history,question){
     const system='你是科研助理。用中文直接回答问题。只使用提供的已核实数据，缺少资料就写“资料不足”。每个论文结论附 [P编号]，题名保留原文。通讯作者负责投稿、审稿和发表过程中与期刊沟通。';
     if(!packet)return [{role:'system',content:system},...history,{role:'user',content:question}];
-    const selected=packet.papers.map(p=>p.id+' | '+(p.year||'年份缺失')+' | '+p.title+' | '+(p.roles.join('、')||'署名待核')+
+    const selected=packet.papers.map(p=>p.id+' | '+(p.year||'年份缺失')+' | '+p.title+' | '+(p.roles.join('、')||(p.rolesPending===false?'其他署名':'署名待核'))+
       (p.citations.length?' | '+p.citations.map(c=>c.join(' ')).join(' / '):''));
     const uniqueYears=[...new Set(Array.from(question.matchAll(/(?:19|20)\d{2}/g),m=>m[0]))];
     const matches=uniqueYears.length===1?packet.papers.filter(p=>String(p.year)===uniqueYears[0]).map(p=>p.id+' = '+p.title):[];
@@ -110,8 +110,9 @@
   if(typeof module!=='undefined'&&module.exports&&typeof window==='undefined'){module.exports=api;return;}
   function hasRelay(){return location.origin==='http://127.0.0.1:8775'||window.AtlasAIConfig?.authenticatedRelay===true;}
   function platformAuth(){return hasRelay()&&window.AtlasAIConfig?.platformAuth===true;}
-  let draft='';
-  function setDraft(value){draft=clip(value,1600);}
+  let draft=null;
+  const subjectKey=s=>s?.candidate?.snapshotKey || s?.archiveId || s?.candidate?.id || s?.name || '';
+  function setDraft(value,scope){draft={text:clip(value,1600),subject:subjectKey(scope)};}
   function render(){
     return '<header class="page-head"><div><h1>论文问答</h1><p>先写问题，再决定是否把当前学者或机构的检索结果交给模型。</p></div></header>'+
     '<section class="panel boxpad atlas-ai" data-ai-panel><h2>与模型对话</h2><div data-ai-result class="ai-transcript" aria-live="polite"></div>'+
@@ -134,7 +135,7 @@
     panel.dataset.ready='true';
     const $=s=>panel.querySelector(s), form=$('[data-ai-form]'), f=form.elements, status=$('[data-ai-status]'), transcript=$('[data-ai-result]');
     let turns=[],active=null,worker=null,disposed=false;
-    f.question.value=draft;draft='';
+    f.question.value=draft && (!draft.subject || draft.subject===subjectKey(scope)) ? draft.text : '';draft=null;
     const cloudKey=()=>['personal','qwen'].includes(f.mode.value);
     const relay=()=>f.mode.value.startsWith('relay-');
     const relayKey=()=>relay()&&platformAuth()&&window.AtlasAIConfig?.allowRelayKey===true;

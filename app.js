@@ -31,6 +31,10 @@ function zhongScope(mode="author") {
 }
 function sampleScope(mode="author"){const item=mode==="institution"?window.AtlasOrgSample:sample;return {mode,kind:"sample",name:item.name,affiliation:item.affiliation,note:item.note,total:item.records.length,source:item.source,candidate:{id:"",name:item.name,affiliation:item.affiliation,orcid:item.orcid||"",aliases:[item.name]},records:item.records.map(r=>({...r,roles:[...r.roles]}))};}
 let scope=localRead(SKEY,null);
+if(!scope?.workspaceVersion){
+ const draft=window.AtlasSearchV3?.legacyWorkspace();
+ if(draft && (!scope || (!["live","import","federated"].includes(scope.kind) && !scope.records?.some(r=>r.review||r.identityReview))))scope=draft;
+}
 if(!scope||!Array.isArray(scope.records)||!["author","institution"].includes(scope.mode))scope=zhongScope("author");
 else if(scope.kind==="case"){
  const refreshed=zhongScope(scope.mode),previous=new Map(scope.records.map(r=>[r.id,r]));
@@ -42,6 +46,9 @@ else if(scope.kind==="case"){
  })};
 }
 if(scope.kind==="live"&&scope.mode==="author"&&scope.records.some(r=>!r.identityStatus)){for(const r of scope.records){if(r.identityStatus)continue;r.identityPending=true;r.identityStatus="review";r.identityEvidence="旧版记录未保留逐篇身份判断。可重新检索，或保留原文依据后手动计入。";}}
+const beforeUpgrade=scope;
+scope=window.AtlasSearchV3.upgradeWorkspace(scope);
+const migratedAuthor=scope!==beforeUpgrade||scope.kind==="federated"&&!scope.workspaceVersion;
 let ranks=localRead(RKEY,window.AtlasZhong.ranks);
 if(!Array.isArray(ranks))ranks=window.AtlasZhong.ranks;
 const JIF_KEY="byline-atlas-journal-impact-v1";
@@ -60,14 +67,41 @@ function impactYearsControl() {
  return '<label class="years">JIF 指标年 <select data-control="jif-year">'+opts(years.map(y=>[y,y]),impactYear)+'</select></label>';
 }
 const defaultFilters=()=>({text:"",role:"",family:"",minJif:"",system:"",edition:"",category:"",quartile:"",kind:"",status:"",catalog:""});
-let filters=defaultFilters(),year="",searchMode=scope.mode,query="",affiliation="",busy=false,requestSeq=0,candidates=[],notice="",toastTimer,currentRecord=null,hasKey=false;
+let filters=defaultFilters(),year="",searchMode=scope.mode,query=scope.name,affiliation=scope.candidate?.affiliationHint||"",busy=false,requestSeq=0,candidates=[],notice="",toastTimer,currentRecord=null,hasKey=false;
 const page=()=>Object.hasOwn(pageMap,location.hash.slice(1))?location.hash.slice(1):"search";
 function toast(message){const e=byId("toast");e.textContent=message;e.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.classList.remove("show"),3200);}
-function remember(){storeLocal(SKEY,scope);window.AtlasSearchV3?.syncScope?.(scope);}
+function remember(fromSearch=false){
+ scope.workspaceVersion=8;
+ if(storeLocal(SKEY,scope)){try{localStorage.removeItem("byline-atlas-federated-draft-v1");}catch{}}
+ if(!fromSearch)window.AtlasSearchV3?.syncScope?.(scope);
+}
+function showWorkspace(){
+ const label=byId("workspace-identity");if(!label)return;
+ label.hidden=false;label.textContent=scope.displayName||scope.name;
+ label.title=[scope.affiliation,scope.records.length+" 条书目"].filter(Boolean).join(" · ");
+}
+function samePerson(a,b){
+ if(!a||!b||a.mode!==b.mode)return false;
+ if(a.archiveId&&b.archiveId)return a.archiveId===b.archiveId;
+ const x=a.candidate||{},y=b.candidate||{};
+ if(x.orcid&&y.orcid)return x.orcid===y.orcid;
+ if(x.scholarId&&y.scholarId)return x.scholarId===y.scholarId;
+ return Boolean(x.id&&x.id===y.id&&x.provider===y.provider);
+}
+function writeSubjectURL(v){
+ const url=new URL(location.href),c=v.candidate||{};
+ url.searchParams.delete("q");url.searchParams.delete("orcid");
+ if(v.mode==="author"&&c.orcid && /^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/.test(c.orcid)){
+  url.searchParams.set("q",v.name);url.searchParams.set("orcid",c.orcid);
+ }else if(v.mode==="author"&&c.scholarId){
+  url.searchParams.set("q","https://scholar.google.com/citations?user="+c.scholarId);
+ }
+ if(url.href!==location.href)history.replaceState(history.state,"",url);
+}
 const HISTKEY="byline-atlas-recent-v1";
 const identityKey=v=>v.kind==="federated"&&v.archiveId?[v.kind,v.archiveId,v.liveYear||""].join("|"):[v.mode,v.kind,v.candidate?.id||v.name,v.candidate?.requestedOrcid||"",v.candidate?.affiliationHint||"",v.liveYear||""].join("|");
 function recent(){const saved=localRead(HISTKEY,[]);return Array.isArray(saved)?saved.filter(v=>Array.isArray(v?.records)):[];}
-function setScope(v,destination="overview"){
+function setScope(v,destination="overview",fromSearch=false){
  if(v.kind==="federated" && v.mode==="author")window.AtlasAuthorID.assign(v);
  const key=identityKey(v),oldKey=identityKey(scope),past=recent(),snapshot=key===oldKey?scope:past.find(p=>identityKey(p)===key);
  if(snapshot && v.kind!=="import"){
@@ -78,27 +112,50 @@ function setScope(v,destination="overview"){
    const old=recordKeys(r).map(k=>edits.get(k)).find(Boolean);
    if(!old || (r.review?.date && r.review.date >= (old.review?.date||"")))return r;
    const fields=["excluded"];
-   if(old.review||old.verificationUrl)fields.push("review","roles","roleUnknown","firstUnit","verificationUrl","evidenceUrl","contribution");
+    if(old.review&&!old.review.identityOnly||old.verificationUrl)fields.push("review","roles","roleUnknown","roleKnown","roleEvidence","firstUnit","verificationUrl","evidenceUrl","contribution");
+    else if(old.review)fields.push("review");
    if(old.identityReview)fields.push("identityStatus","identityPending","identityBasis","identityReview","identityEvidence","identityEvidenceUrl");
    return {...r,...Object.fromEntries(fields.filter(k=>Object.hasOwn(old,k)).map(k=>[k,old[k]]))};
   });
  }
- if(key!==oldKey)storeLocal(HISTKEY,[scope,...past.filter(p=>![key,oldKey].includes(identityKey(p)))].slice(0,3));
- scope=v;year="";filters=defaultFilters();searchMode=v.mode;remember();if(page()===destination){render();}else{location.hash=destination;}
+ if(key!==oldKey){
+  storeLocal(HISTKEY,[scope,...past.filter(p=>![key,oldKey].includes(identityKey(p)))].slice(0,3));
+  year="";filters=defaultFilters();currentRecord=null;busy=false;requestSeq++;candidates=[];notice="";
+  if(byId("dialog")?.open)closeDia();
+  searchMode=v.mode;query=v.name;affiliation=v.candidate?.affiliationHint||"";
+ }
+ if(fromSearch&&key===oldKey){
+  const rows=scope.records;
+  if(rows!==v.records){rows.length=0;for(const row of v.records)rows.push(row);}
+  Object.assign(scope,v,{records:rows});
+ }else scope=v;
+ remember(fromSearch);showWorkspace();writeSubjectURL(v);
+ if(destination){if(page()===destination)render();else location.hash=destination;}
+ return scope;
 }
 function years(){return [...new Set(scope.records.map(r=>r.year).filter(Boolean))].sort((a,b)=>b-a);}
 const scoped=()=>scope.records.filter(r=>!r.excluded&&!r.identityPending&&(!year||String(r.year)===String(year)));
 const isLead=r=>r.roles?.some(k=>k==="first"||k==="cofirst");
 const isCorr=r=>r.roles?.some(k=>k==="corresponding"||k==="cocorresponding");
+const knowsFirst=r=>Boolean(isLead(r)||(r.roleKnown?.first??(r.roleUnknown===false)));
+const knowsCorr=r=>Boolean(isCorr(r)||(r.roleKnown?.corresponding??(r.roleUnknown===false)));
+const needsRole=r=>!knowsFirst(r)||!knowsCorr(r);
 const has=(r,k)=>r.roles?.includes(k);
 const count=(rows,fn)=>rows.filter(fn).length;
 const selected=(a,b)=>String(a)===String(b)?" selected":"";
 const option=(value,label,v)=>`<option value="${esc(value)}"${selected(value,v)}>${esc(label)}</option>`;
 const opts=(items,v)=>items.map(([key,label])=>option(key,label,v)).join("");
+const hasRanks=()=>Boolean(ranks.length||window.AtlasJournals.ranks?.length);
 function rankRows(r){
  const canonical=window.AtlasJournals.lookup(r);
  const ids=new Set([...(r.issn||[]),...(canonical?.issn||[])].map(window.AtlasImport.normalizeIssn));
- return ranks.filter(x=>ids.has(x.issn));
+ const found=new Map();
+ for(const x of [...ranks,...(window.AtlasJournals.ranks||[])]){
+  if(!ids.has(window.AtlasImport.normalizeIssn(x.issn)))continue;
+  const key=JSON.stringify([x.system,x.year,x.category,x.scope||"",x.quartile,x.top??null]);
+  if(!found.has(key))found.set(key,x);
+ }
+ return [...found.values()];
 }
 function rankSelection(r){return rankRows(r).filter(x=>(!filters.system||x.system===filters.system)&&(!filters.edition||String(x.year)===filters.edition)&&(!filters.category||x.category===filters.category)&&(!filters.quartile||String(x.quartile)===filters.quartile));}
 function rowKey(r){return scope.records.indexOf(r);}
@@ -106,7 +163,7 @@ function filtered(){
  return scope.records.filter(r=>{
   if((filters.status==="excluded")!==Boolean(r.excluded)||year&&String(r.year)!==year)return false;
  if(filters.status==="identity"?!r.identityPending:(r.identityPending&&filters.status!=="excluded"))return false;
-  if(filters.status==="pending"&&(scope.mode==="institution"?r.firstUnit!=null:!r.roleUnknown))return false;
+  if(filters.status==="pending"&&(scope.mode==="institution"?r.firstUnit!=null:!needsRole(r)))return false;
   if(filters.status==="manual"&&!r.review)return false;
   if(filters.kind&&r.workType!==filters.kind)return false;
   if(filters.catalog&&!window.AtlasCN.labels(r).some(c=>c.label===filters.catalog))return false;
@@ -123,7 +180,9 @@ function filtered(){
   if(filters.role==="unit")return r.firstUnit===true;
   if(filters.role==="unit-pending")return r.firstUnit==null;
   if(filters.role==="nonunit")return r.firstUnit===false;
-  if(filters.role==="no-role")return !isLead(r)&&!isCorr(r);
+  if(filters.role==="no-role")return !needsRole(r)&&!isLead(r)&&!isCorr(r);
+  if(filters.role==="first-unknown")return !knowsFirst(r);
+  if(filters.role==="corr-unknown")return !knowsCorr(r);
   return has(r,filters.role);
  }).sort((a,b)=>(Number(b.year)||0)-(Number(a.year)||0));
 }
@@ -134,7 +193,10 @@ function tags(r){
  if(rs.includes("first"))labels.push(badge("首位"));
  if(rs.includes("cofirst"))labels.push(badge("共一"));
  if(rs.includes("corresponding")||rs.includes("cocorresponding"))labels.push(badge(rs.includes("cocorresponding")?"共同通讯":"通讯","warm"));
- if(!labels.length)labels.push(badge(r.roleUnknown?"署名待核":"其他署名","dim"));
+ if(!knowsFirst(r)&&!knowsCorr(r))labels.push(badge("署名待核","dim"));
+ else if(!knowsFirst(r))labels.push(badge("一作待核","dim"));
+ else if(!knowsCorr(r))labels.push(badge("通讯待核","dim"));
+ if(!labels.length)labels.push(badge("其他署名","dim"));
  return labels.join("");
 }
 function drawNav(){
@@ -145,17 +207,21 @@ function drawNav(){
  byId("guide").innerHTML=icon("help")+"使用指南";byId("menu-btn").innerHTML=icon("menu");byId("dia-close").innerHTML=icon("x");
 }
 function publicPerson(route){if(route==="ning")return window.AtlasNingV6.scope();if(route==="he")return window.AtlasLibraryCaseV5.scope();return zhongScope("author");}
-function nav(n){byId("sidebar").classList.remove("open");byId("shade").classList.remove("open");if(["zhong","he","ning"].includes(page()) && ["papers","insights","score","ai","report","profile","metrics","overview","chinese"].includes(n)){setScope(publicPerson(page()),n);return;}if(page()===n)render();else location.hash=n;}
+function nav(n){byId("sidebar").classList.remove("open");byId("shade").classList.remove("open");if(page()===n)render();else location.hash=n;}
 function dia(title,html){byId("dia-title").textContent=title;byId("dia-content").innerHTML=html;if(!byId("dialog").open)byId("dialog").showModal();}
 const closeDia=()=>byId("dialog").close();
 const yearsSelect=()=>`<label class="years">${icon("calendar")}<select aria-label="发表年份" data-control="year">${option("","全部年份",year)}${years().map(y=>option(y,`${y} 年`,year)).join("")}</select></label>`;
 const exportBtn=()=>`<button class="outline" data-act="export">${icon("down")}导出清单</button>`;
 function stats(rows){
  const n=rows.length;
+ const preprints=count(rows,r=>r.workType==="preprint");
  return scope.mode==="institution"?[
  ["收录论文",n,"本次统计范围","file","#e6eee7","#376c50"],["第一单位",count(rows,r=>r.firstUnit===true),"按当前机构口径","institution","#e1eee7","#34664e"],["非第一单位",count(rows,r=>r.firstUnit===false),"参与署名的其他论文","layers","#faecdf","#99623b"],["单位待核",count(rows,r=>r.firstUnit==null),"缺少明确地址顺序","flag","#eeebf4","#736489"]
  ]:[
- ["收录论文",n,"当前范围内的独立论文","file","#e7eee6","#326046"],["第一作者",count(rows,isLead),`首位 ${count(rows,r=>has(r,"first"))} · 共一 ${count(rows,r=>has(r,"cofirst"))}`,"pen","#e0eee7","#30654e"],[["live","federated"].includes(scope.kind)?"已标记通讯作者":"通讯作者",count(rows,isCorr),`其中共同通讯 ${count(rows,r=>has(r,"cocorresponding"))} 篇${rows.some(r=>!isCorr(r)&&r.roleUnknown)?" · 另有署名待核记录":""}`,"mail","#f8eadc","#a2683d"],["一作或通讯",count(rows,r=>isLead(r)||isCorr(r)),"重叠署名按篇去重","layers","#efebf4","#716282"]
+ ["收录成果",n,preprints?`含 ${preprints} 条预印本`:"本次计入的去重书目","file","#e7eee6","#326046"],
+ ["已确认第一作者",count(rows,isLead),`首位 ${count(rows,r=>has(r,"first"))} · 共一 ${count(rows,r=>has(r,"cofirst"))} · 待核 ${count(rows,r=>!knowsFirst(r))}`,"pen","#e0eee7","#30654e"],
+ ["已确认通讯作者",count(rows,isCorr),`其中共同通讯 ${count(rows,r=>has(r,"cocorresponding"))} 篇 · 通讯待核 ${count(rows,r=>!knowsCorr(r))} 篇`,"mail","#f8eadc","#a2683d"],
+ ["一作或通讯",count(rows,r=>isLead(r)||isCorr(r)),"已确认的两类署名按篇去重","layers","#efebf4","#716282"]
  ];
 }
 function hero(){
@@ -190,9 +256,9 @@ function metricsPage(){
 }
 function table(rows){
  if(!rows.length)return '<div class="empty">当前条件下没有论文。可调整筛选或导入书目。</div>';
- return `<div class="table-scroll"><table class="pub-table"><thead><tr><th>论文 / 期刊</th><th>年份</th><th>${scope.mode==="institution"?"机构归属":"作者署名"}</th><th>JIF · ${esc(impactYear)}</th><th>期刊类别</th>${ranks.length?`<th>期刊分区</th>`:""}<th>证据</th></tr></thead><tbody>${rows.map(r=>{
+ return `<div class="table-scroll"><table class="pub-table"><thead><tr><th>论文 / 期刊</th><th>年份</th><th>${scope.mode==="institution"?"机构归属":"作者署名"}</th><th>JIF · ${esc(impactYear)}</th><th>期刊类别</th>${hasRanks()?`<th>期刊分区</th>`:""}<th>证据</th></tr></thead><tbody>${rows.map(r=>{
   const family=window.AtlasImport.classifyJournal(r);
-  return `<tr><td><button class="titlebtn" data-record="${rowKey(r)}">${esc(r.short||r.title)}</button><div class="journal">${esc(r.journal||"期刊待核")}</div>${catalogText(r)?`<small>${esc(catalogText(r))}</small>`:""}</td><td class="yearcell">${esc(r.year||"—")}</td><td><div class="tags">${tags(r)}</div></td><td class="impact-cell">${impactCell(r)}</td><td>${badge(familyNames[family],family==="unknown"||family==="other"?"dim":"")}</td>${ranks.length?`<td class="muted">${esc(rankSelection(r).map(x=>x.system+" "+x.year+" · "+x.category+" "+(x.system==="JCR"?"Q"+x.quartile:x.quartile+"区")).join(" / ")||(r.issn?.length?"未匹配":"待补 ISSN"))}</td>`:""}<td><button class="linkbtn" data-record="${rowKey(r)}">核查</button></td></tr>`;
+  return `<tr><td><button class="titlebtn" data-record="${rowKey(r)}">${esc(r.short||r.title)}</button><div class="journal">${esc(r.journal||"期刊待核")}</div>${catalogText(r)?`<small>${esc(catalogText(r))}</small>`:""}</td><td class="yearcell">${esc(r.year||"—")}</td><td><div class="tags">${tags(r)}</div></td><td class="impact-cell">${impactCell(r)}</td><td>${badge(familyNames[family],family==="unknown"||family==="other"?"dim":"")}</td>${hasRanks()?`<td class="muted">${esc(rankSelection(r).map(x=>x.system+" "+x.year+" · "+x.category+" "+(x.system==="JCR"?"Q"+x.quartile:x.quartile+"区")).join(" / ")||(r.issn?.length?"未匹配":"待补 ISSN"))}</td>`:""}<td><button class="linkbtn" data-record="${rowKey(r)}">核查</button></td></tr>`;
  }).join("")}</tbody></table></div>`;
 }
 function paperList(rows) {
@@ -238,7 +304,7 @@ function openChineseRows(rows){
   scope={...scope,kind:"federated",candidate,providers:[],scholarImports:[],source:scope.source||"核查档案"};
   window.AtlasAuthorID.assign(scope);
  }
- scope.records=window.AtlasFederation.merge(scope.records,rows);
+ scope.records=window.AtlasFederation.resolveIdentity(window.AtlasFederation.merge(scope.records,rows),scope.candidate);
  scope.total=scope.records.length;
  scope.note="当前档案合并 "+scope.total+" 条记录，其中 "+scope.records.filter(r=>!r.excluded&&r.identityPending).length+" 条身份待核。";
  remember();
@@ -258,12 +324,12 @@ function profileScreen(v,samplePage=false){
  return '<div class="buttonset workspace-links">'+buttons+'<button class="outline" data-research-search>继续检索此人</button></div>'+window.AtlasInsightsV5.render(v.records,v)+window.AtlasScorecardV4.render(v.records,v)+(samplePage||v.kind==="case"?window.AtlasZhongBibliographyV4.render():"")+window.AtlasProfileV3.render(v.records,v);
 }
 function papers(){const rows=filtered();
- const roleOptions=scope.mode==="institution"?[["unit","第一单位"],["nonunit","非第一单位"],["unit-pending","单位待核"]]:[["lead","一作（含共一）"],...Object.entries(roleNames),["union","一作或通讯"],["no-role","其余或待核"]];
- const sysRanks=ranks.filter(x=>!filters.system||x.system===filters.system);
+ const roleOptions=scope.mode==="institution"?[["unit","第一单位"],["nonunit","非第一单位"],["unit-pending","单位待核"]]:[["lead","一作（含共一）"],...Object.entries(roleNames),["union","一作或通讯"],["no-role","已核实其他署名"],["first-unknown","一作身份待核"],["corr-unknown","通讯身份待核"]];
+ const sysRanks=[...ranks,...(window.AtlasJournals.ranks||[])].filter(x=>!filters.system||x.system===filters.system);
  const edRanks=sysRanks.filter(x=>!filters.edition||String(x.year)===filters.edition);
  return `<div class="page-head"><div><h1>论文清单</h1><p>${esc(scope.name)} · ${esc(scope.note||scope.source)}</p></div><div class="top-actions">${yearsSelect()}${impactYearsControl()}${exportBtn()}</div></div><section class="panel boxpad"><div class="filters"><input id="paper-search" placeholder="搜索论文题名、期刊或 DOI" aria-label="搜索论文" value="${esc(filters.text)}">${filterSelect("role",roleOptions,"全部署名")}${filterSelect("family",Object.entries(familyNames),"全部期刊类别")}${filterSelect("catalog",unique(scope.records.flatMap(r=>window.AtlasCN.labels(r).map(c=>c.label))).sort().map(k=>[k,k]),"核心 / 国际索引")}${filterSelect("kind",unique(scope.records.map(r=>r.workType).filter(Boolean)).map(k=>[k,typeName(k)]),"全部文献类型")}${filterSelect("status",[["identity","身份待核（未计入）"],["pending","署名或单位待核"],["manual","已有人工核查"],["excluded","已排除的论文"]],"全部状态")}</div>
- <div class="filters">${icon("filter")}<strong style="font-size:12px">期刊分区</strong>${filterSelect("system",[["CAS","中科院历史版"],["JCR","JCR"]],"选择分区体系")}${filters.system?`${filterSelect("edition",unique(sysRanks.map(x=>x.year)).sort((a,b)=>b-a).map(y=>[y,`${y} 版`]),"全部版本")}${filterSelect("category",unique(edRanks.map(x=>x.category)).sort().map(c=>[c,c]),"全部学科")}${filterSelect("quartile",[1,2,3,4].map(n=>[n,filters.system==="JCR"?"Q"+n:n+"区"]),"全部区位")}`:""}${!ranks.length?'<button class="linkbtn" data-page="imports">导入分区表 ↗</button>':""}<label class="jif-filter">最低 JIF <input type="number" min="0" step="any" data-filter="minJif" value="${esc(filters.minJif)}" placeholder="不限"></label><button class="plain" data-act="clear-filters">重置</button></div>
- <div class="section-head"><strong class="active-count" id="paper-count">显示 ${rows.length} 篇</strong></div><div id="papers-table">${table(rows)}</div></section><details class="filtered-contributions"><summary>查看筛选范围内的贡献与合作指标</summary><div id="filtered-contributions">${window.AtlasContributions.render(rows.filter(r=>!r.identityPending&&!r.excluded),scope)}</div></details>${!ranks.length?'<p class="scope-line">当前没有已导入的分区数据。导入有权使用的版本后，可按 ISSN、学科和区位查询。</p>':""}${continuation()}`;
+ <div class="filters">${icon("filter")}<strong style="font-size:12px">期刊分区</strong>${filterSelect("system",[["CAS","中科院历史版"],["JCR","JCR"]],"选择分区体系")}${filters.system?`${filterSelect("edition",unique(sysRanks.map(x=>x.year)).sort((a,b)=>b-a).map(y=>[y,`${y} 版`]),"全部版本")}${filterSelect("category",unique(edRanks.map(x=>x.category)).sort().map(c=>[c,c]),"全部学科")}${filterSelect("quartile",[1,2,3,4].map(n=>[n,filters.system==="JCR"?"Q"+n:n+"区"]),"全部区位")}`:""}${!hasRanks()?'<button class="linkbtn" data-page="imports">导入分区表 ↗</button>':""}<label class="jif-filter">最低 JIF <input type="number" min="0" step="any" data-filter="minJif" value="${esc(filters.minJif)}" placeholder="不限"></label><button class="plain" data-act="clear-filters">重置</button></div>
+ <div class="section-head"><strong class="active-count" id="paper-count">显示 ${rows.length} 篇</strong></div><div id="papers-table">${table(rows)}</div></section><details class="filtered-contributions"><summary>查看筛选范围内的贡献与合作指标</summary><div id="filtered-contributions">${window.AtlasContributions.render(rows.filter(r=>!r.identityPending&&!r.excluded),scope)}</div></details>${!hasRanks()?'<p class="scope-line">当前没有已导入的分区数据。导入有权使用的版本后，可按 ISSN、学科和区位查询。</p>':""}${continuation()}`;
 }
 function continuation(){
  if(scope.kind==="federated" && scope.limited)return '<div class="notice">当前档案仅覆盖已读的来源和页数。<a href="#search">查看各库状态并继续检索</a></div>';
@@ -303,11 +369,14 @@ function method(){
 function render(){
  if(typeof disposeView==="function")disposeView();
  disposeView=null;
+ followIdentityLink();
  drawNav();
+ showWorkspace();
  const p=page(),main=byId("main");
  const screens={ning:ningPapers,he:()=>profileScreen(window.AtlasLibraryCaseV5.scope()),insights:()=>scope.mode==="author"?'<header class="page-head"><div><h1>科研能力分析</h1><p>'+esc(scope.displayName||scope.name)+'</p></div></header>'+window.AtlasInsightsV5.render(scope.records,scope):authorOnly(),zhong:()=>profileScreen(zhongScope("author"),true),score:()=>scope.mode==="author"?'<header class="page-head"><div><h1>固定指数与引用</h1><p>'+esc(scope.displayName||scope.name)+'</p></div></header>'+window.AtlasScorecardV4.render(scope.records,scope):authorOnly(),chinese:()=>scope.mode==="author"?window.AtlasCN.render(scope):authorOnly(),report:()=>window.AtlasReportV4.render(scope),overview:()=>overview()+continuation(),search:()=>window.AtlasSearchV3.render(),classic:hero,papers,metrics:metricsPage,
   profile:()=>scope.mode==="author"?profileScreen(scope):'<section class="panel boxpad"><h1>当前打开的是机构档案</h1><p>查看学者画像，请先选定一位学者。机构成果可按年度核对署名单位与认领人。</p><div class="buttonset"><a href="#search">查找学者</a><a href="#claims">进入机构年度认领</a></div></section>',claims:()=>window.AtlasClaimsV3.render(),ai:()=>window.AtlasAIV3.render(),imports:importsView,method};
  main.innerHTML=screens[p]();
+ if(p==="imports"&&scope.mode==="author")byId("import-name").value=scope.name;
  if(p==="zhong" || p==="he" || (p==="profile" && scope.mode==="author")){
   const subject=p==="zhong"?zhongScope("author"):p==="he"?window.AtlasLibraryCaseV5.scope():scope, archive=subject.archiveId;
   main.insertAdjacentHTML("afterbegin",`<header class="page-head"><div><h1>${esc(subject.displayName||subject.name)}</h1><p>${esc(subject.kind==="case"?"Cardiff 目录核查样本":subject.affiliation||"学者画像")}${archive?" · 本地档案编号 "+esc(archive):""}${subject.archiveIdConflict?" · 档案标识存在冲突，需人工核查":""}</p></div></header>`);
@@ -322,7 +391,15 @@ function render(){
  }
  if(p==="search"){
   main.insertAdjacentHTML("beforeend", '<nav class="n6-examples" aria-label="示例档案和机构查询"><span>直接查看</span><a href="#ning">Ning Kang · 公共卫生</a><a href="#zhong">钟志豪 · 激光加工</a><a href="#he">何恺明 · 计算机视觉</a><a href="#claims">机构年度认领</a></nav>');
-  disposeView=window.AtlasSearchV3.mount(main,{scope,onOpen:(v,dest="profile")=>setScope(v,["ai","papers","profile","report"].includes(dest)?dest:"profile")});
+  disposeView=window.AtlasSearchV3.mount(main,{scope,onChange:v=>{
+   setScope(v,null,true);
+   main.dispatchEvent(new CustomEvent("atlas:workspace-update",{detail:{scope},bubbles:true}));
+   if(["overview","papers","insights","score","profile","report","metrics"].includes(page())&&!byId("dialog").open&&!main.querySelector("input:focus,textarea:focus,select:focus"))render();
+   return scope;
+  },onOpen:(v,dest="profile")=>{
+   const route=["ai","papers","profile","report"].includes(dest)?dest:"profile";
+   if(samePerson(scope,v))nav(route);else setScope(v,route);
+  }});
  }
  if(p==="chinese"&&scope.mode==="author")disposeView=window.AtlasCN.mount(main,{scope,onMerge:rows=>{openChineseRows(rows);return scope.records;}});
  if(p==="report")disposeView=window.AtlasReportV4.mount(main,scope);
@@ -373,9 +450,9 @@ function download(name,data,mime){
 }
 function exportRows(){
  const rows=page()==="papers"?filtered():scoped();
- const header=["档案","统计范围","当前论文数","来源命中数","来源","论文题名","期刊","发表年","文献类型","DOI","ISSN","角色标记","署名仍待核","首位作者第一单位","期刊类别","分区及版本学科","证据来源","证据说明","原文","核验证据链接","人工核查日期","人工核查说明","人工证据链接","是否排除","本行是否计入","身份依据","身份出处","JIF 指标年","期刊影响因子 JIF","JIF 来源","收录数据库","逐库证据链接","来源差异","分来源引用数与日期","核心目录及索引版本"];
+ const header=["档案","统计范围","当前论文数","来源命中数","来源","论文题名","期刊","发表年","文献类型","DOI","ISSN","角色标记","署名仍待核","首位作者第一单位","期刊类别","分区及版本学科","证据来源","证据说明","原文","核验证据链接","人工核查日期","人工核查说明","人工证据链接","是否排除","本行是否计入","身份依据","身份出处","JIF 指标年","期刊影响因子 JIF","JIF 来源","收录数据库","逐库证据链接","来源差异","分来源引用数与日期","核心目录及索引版本","一作身份（含共一）","通讯身份（含共通）"];
  const s=scope.mode==="institution";
- const data=rows.map(r=>[scope.name,scope.note,rows.length,scope.sourceHits??scope.total,scope.source,r.title,r.journal,r.year,typeName(r.workType),r.doi,(r.issn||[]).join(" | "),s?"":(r.roles||[]).map(k=>roleNames[k]).filter(Boolean).join(" | "),s?"":r.roleUnknown?"是":"否",s?unitText(r.firstUnit):"",familyNames[window.AtlasImport.classifyJournal(r)],rankRows(r).map(x=>`${x.system} ${x.year} ${x.category} ${x.system==="JCR"?"Q"+x.quartile:x.quartile+"区"}`).join(" | "),r.source,r.evidence,r.url,r.verificationUrl||r.evidenceUrl,r.review?.date,r.review?.note,r.review?.url,r.excluded?"是":"否",r.identityPending||r.excluded?"否":"是",r.identityEvidence,r.identityEvidenceUrl,impactYear,impactInfo(r)?.jif??"待补",impactInfo(r)?.jifSource,(r.sources||[]).join(" | "),(r.provenance||[]).map(p=>p.url).join(" | "),(r.conflicts||[]).join(" | "),citeText(r),catalogText(r)]);
+ const data=rows.map(r=>[scope.name,scope.note,rows.length,scope.sourceHits??scope.total,scope.source,r.title,r.journal,r.year,typeName(r.workType),r.doi,(r.issn||[]).join(" | "),s?"":(r.roles||[]).map(k=>roleNames[k]).filter(Boolean).join(" | "),s?"":needsRole(r)?"是":"否",s?unitText(r.firstUnit):"",familyNames[window.AtlasImport.classifyJournal(r)],rankRows(r).map(x=>`${x.system} ${x.year} ${x.category} ${x.system==="JCR"?"Q"+x.quartile:x.quartile+"区"}`).join(" | "),r.source,r.evidence,r.url,r.verificationUrl||r.evidenceUrl,r.review?.date,r.review?.note,r.review?.url,r.excluded?"是":"否",r.identityPending||r.excluded?"否":"是",r.identityEvidence,r.identityEvidenceUrl,impactYear,impactInfo(r)?.jif??"待补",impactInfo(r)?.jifSource,(r.sources||[]).join(" | "),(r.provenance||[]).map(p=>p.url).join(" | "),(r.conflicts||[]).join(" | "),citeText(r),catalogText(r),s?"":isLead(r)?"是":knowsFirst(r)?"否":"未知",s?"":isCorr(r)?"是":knowsCorr(r)?"否":"未知"]);
  const safeCell=v=>{let s=String(v??"");if(/^[\s]*[=+@\-\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
  const text=[header,...data].map(line=>line.map(safeCell).join(",")).join("\r\n");
  download(`署名图谱_${scope.name.replace(/[<>:"/\\|?*\x00-\x1F]/g,"_")}.csv`,"\uFEFF"+text,"text/csv;charset=utf-8");toast(`已导出 ${rows.length} 篇论文`);
@@ -437,7 +514,14 @@ async function parseFile(inputId){
 }
 async function importBib(){
  try{
-  const {file,text}=await parseFile("bib-file"),records=window.AtlasImport.parseBibliography(text).map(r=>({...r,identityPending:true,identityStatus:"review",identityEvidence:"书目文件中的作者归属待核。"})),name=byId("import-name").value.trim()||file.name.replace(/\.[^.]+$/,"");
+  const nameInput=byId("import-name"),target=scope;
+  const {file,text}=await parseFile("bib-file");if(scope!==target||!nameInput?.isConnected)return;
+  const name=nameInput.value.trim()||file.name.replace(/\.[^.]+$/,""),records=window.AtlasImport.parseBibliography(text).map(r=>({...r,identityPending:true,identityStatus:"review",identityEvidence:"书目文件中的作者归属待核。"}));
+  if(scope.mode==="author"&&name===scope.name){
+   dia("补充当前学者的书目",`<p>向 ${esc(name)} 的 ${scope.records.length} 条书目合并文件中的 ${records.length} 条记录。同一论文按标识符合并，新论文依据作者证据归属。</p><div class="buttonset"><button class="solid" id="confirm-bib">合并到当前档案</button><button class="outline" data-act="close-dialog">返回</button></div>`);
+   byId("confirm-bib").onclick=()=>{if(scope!==target)return;openChineseRows(records);closeDia();nav("papers");};
+   return;
+  }
   dia("打开导入档案",`<p>已解析 <b>${records.length}</b> 篇文献。确认后切换到「${esc(name)}」，可在论文清单逐篇核查署名。</p><div class="buttonset"><button class="solid" id="confirm-bib">打开此档案</button><button class="outline" data-act="close-dialog">返回</button></div>`);
   byId("confirm-bib").onclick=()=>{notice="";query="";affiliation="";closeDia();setScope({kind:"import",mode:"author",name,affiliation:"个人导入书目",source:"用户导入书目",total:records.length,candidate:{name},records,note:`书目文件 ${file.name} 含 ${records.length} 篇独立文献。署名、通讯与单位信息以逐篇核查记录为准。`});};
  }catch(e){showStatus("bib-note",e.message,true);}
@@ -484,6 +568,9 @@ function saveReview(form){
  if(scope.mode==="author"&&fd.get("mentorCoauthored")&&!mentorUrl){toast("判定导师联署情况时，请补充导师关系的公开出处。");return;}
  if(scope.mode==="institution"){const v=fd.get("unit");r.firstUnit=v==="yes"?true:v==="no"?false:null;}
  else{const roles=fd.getAll("role").filter(k=>Object.hasOwn(roleNames,k));if(roles.includes("cocorresponding")&&!roles.includes("corresponding"))roles.push("corresponding");r.roles=roles;r.roleUnknown=!!fd.get("pending");
+  r.roleKnown={first:!r.roleUnknown||isLead(r),corresponding:!r.roleUnknown||isCorr(r)};
+  r.roleUnknown=!(r.roleKnown.first&&r.roleKnown.corresponding);
+  delete r.roleEvidence;
   const facts={...r.contribution};
   facts.soleCorresponding=r.roleUnknown?null:roles.includes("corresponding")&&!roles.includes("cocorresponding");
   for(const [key] of contributionFields){
@@ -503,8 +590,8 @@ document.addEventListener("click",e=>{
   window.AtlasSearchV3.prefill(person.name,person.kind==="case"?"Cardiff University":person.candidate?.affiliationHint||"");
   nav("search");return;
  }
- if(b.dataset.ningOpen && ["papers","profile"].includes(b.dataset.ningOpen)){setScope(window.AtlasNingV6.scope(),b.dataset.ningOpen);return;}
- if(b.dataset.heOpen && ["papers","report"].includes(b.dataset.heOpen)){setScope(window.AtlasLibraryCaseV5.scope(),b.dataset.heOpen);return;}
+  if(b.dataset.ningOpen && ["papers","profile"].includes(b.dataset.ningOpen)){nav(b.dataset.ningOpen);return;}
+  if(b.dataset.heOpen && ["papers","report"].includes(b.dataset.heOpen)){nav(b.dataset.heOpen);return;}
  if(b.dataset.casePage && ["report","ai","papers","search"].includes(b.dataset.casePage)){setScope(zhongScope("author"),b.dataset.casePage);return;}
  if(b.dataset.page){nav(b.dataset.page);return;}
  if(b.hasAttribute("data-mode")){snapshotDraft();requestSeq++;busy=false;notice="";if(searchMode!==b.dataset.mode)query="";searchMode=b.dataset.mode;render();byId("query")?.focus();return;}
@@ -555,6 +642,38 @@ byId("dialog").addEventListener("close",()=>{if(busy){requestSeq++;busy=false;if
 window.addEventListener("hashchange",()=>{requestSeq++;busy=false;notice="";render();window.scrollTo(0,0);});
 window.addEventListener("resize",engrave);
 let disposeView=null;
+let lastRouteLink="";
+function followIdentityLink(){
+ const route=page(),params=new URL(location.href).searchParams;
+ if(["ning","he","zhong"].includes(route)){
+  const key="case/"+route;
+  if(lastRouteLink!==key){
+   lastRouteLink=key;
+   const target=publicPerson(route);
+   if(!samePerson(scope,target)&&!(scope.kind==="case"&&route==="zhong"&&scope.mode==="author"))setScope(target,null);
+   else writeSubjectURL(scope);
+  }
+  return;
+ }
+ const key=JSON.stringify([params.get("q"),params.get("orcid")]);
+ if(lastRouteLink===key)return;
+ lastRouteLink=key;
+ if(route==="search")return;
+ const linked=window.AtlasSearchV3.linkedSnapshot(params);
+ if(linked){
+  if(!samePerson(scope,linked))setScope(linked,null);
+  else if(!scope.workspaceVersion){
+   const rows=window.AtlasFederation.merge(linked.records,scope.records);
+   setScope({...linked,...scope,records:rows,total:rows.length},null);
+  }
+ }else if(params.has("q")&&params.has("orcid")&&scope.candidate?.orcid!==params.get("orcid")){
+  history.replaceState(history.state,"",location.pathname+location.search+"#search");
+ }
+}
+if(migratedAuthor){
+ window.AtlasAuthorID?.assign(scope);
+ remember();
+}
 render();
 
 })();

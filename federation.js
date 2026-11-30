@@ -87,6 +87,46 @@
     if (row.verificationUrl) return 8;
     return ({"work-orcid":6,"orcid-record":4,"work-affiliation":3})[row.identityBasis] || 2;
   }
+  function mergeRoles(main,extra,mixed,canMerge) {
+    const fields=["roleKnown","roleEvidenceUrl","roleEvidenceNote"];
+    if(!canMerge) {
+      // Never inherit the evidence of a different target on a shared paper.
+      for(const field of fields) {
+        if(main[field]!==undefined)mixed[field]=main[field];
+        else delete mixed[field];
+      }
+      mixed.roles=list(main.roles);
+      return;
+    }
+    mixed.roles=distinct([...list(main.roles),...list(extra.roles)]);
+    if(!main.roleKnown && !extra.roleKnown) {
+      if(extra.roleUnknown===false)mixed.roleUnknown=false;
+      return;
+    }
+    const known={};
+    for(const k of ["first","corresponding"]){
+      const group=[k,"co"+k];
+      const checked=[main,extra].filter(row=>row.roleKnown?.[k]===true);
+      if(checked.length){
+        const positives=checked.map(row=>list(row.roles).filter(role=>group.includes(role)));
+        mixed.roles=mixed.roles.filter(role=>!group.includes(role));
+        if(positives.length===2 && Boolean(positives[0].length)!==Boolean(positives[1].length)){
+          mixed.conflicts=distinct([...mixed.conflicts,(k==="first"?"一作":"通讯")+"原文核查结论不一致。"]);
+          known[k]=false;
+        }else{
+          mixed.roles=distinct([...mixed.roles,...positives.flat()]);
+          known[k]=true;
+        }
+      }else{
+        known[k]=[main,extra].some(row=>row.roleUnknown===false || list(row.roles).some(role=>group.includes(role)));
+      }
+    }
+    mixed.roleKnown=known;
+    mixed.roleUnknown=!(known.first && known.corresponding);
+    const verified=[main,extra].find(row=>row.roleKnown?.first || row.roleKnown?.corresponding);
+    mixed.roleEvidenceUrl=verified?.roleEvidenceUrl||verified?.evidenceUrl||main.roleEvidenceUrl||extra.roleEvidenceUrl||"";
+    mixed.roleEvidenceNote=verified?.roleEvidenceNote||main.roleEvidenceNote||extra.roleEvidenceNote||"";
+  }
   function combine(a,b) {
     const manual = Boolean(a.review||a.identityReview||a.excluded||b.review||b.identityReview||b.excluded);
     const newerManual=preference(b)===100&&preference(a)===100&&clean(b.review?.date)>clean(a.review?.date);
@@ -113,7 +153,7 @@
       nameKey(mainTarget[0].name)===nameKey(extraTarget[0].name);
     const extraSafe = !targetMismatch && (!extra.identityPending || sameTarget ||
       (main.identityPending&&!main.byline.length&&extraTarget.length===1));
-    if ((!manual || main.review?.identityOnly) && extraSafe) mixed.roles=distinct([...list(main.roles),...list(extra.roles)]);
+    mergeRoles(main,extra,mixed,(!manual || main.review?.identityOnly) && extraSafe);
     const secondaryLine=extraSafe?extra.byline:extra.byline.map(person=>({...person,isTarget:false}));
     mixed.byline=mergeByline(main.byline,secondaryLine);
     mixed.authorAffiliations=objects([...main.authorAffiliations,...(extraSafe?extra.authorAffiliations:[])],instKey);

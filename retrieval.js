@@ -407,6 +407,60 @@
     return [...roles];
   }
 
+  function printedAuthorRoles(meta, authors, author, linked, record) {
+    const roles = [], notes = [];
+    const body = meta.closest('article')?.querySelector(':scope > body');
+    const complete = Boolean(body?.textContent.trim()) &&
+      !meta.querySelector('contrib-group etal, contrib-group collab, contrib-group on-behalf-of, contrib-group > contrib:not([contrib-type])') &&
+      authors.every(a => a.querySelector('name > surname')) &&
+      !(record.byline?.length > authors.length || record.authors?.length > authors.length) &&
+      (!record.bylineComplete || !record.byline?.length || record.byline.length === authors.length);
+    const participants = node => authors.filter(a => node.id && references(a).includes(node.id));
+    const equalPattern = /(?:\bequal\s+contribut|contribut\w*\s+equally|\b(?:co[- ]?first|joint first|first authorship)\b)/i;
+    const sharedFirst = /\b(?:co[- ]?first authors?(?:hip)?|(?:share[ds]?|shared|joint)\s+(?:the\s+)?first authorship|joint first authors?)\b/i;
+    const noteNodes = selectAll(meta, 'fn, corresp, author-notes > p');
+    const equalNotes = noteNodes.filter(n => n.getAttribute('fn-type') === 'equal' || equalPattern.test(n.textContent));
+    const explicitFirst = n => {
+      const group = participants(n);
+      return group.length >= 2 && group.includes(authors[0]) && sharedFirst.test(n.textContent) &&
+        !/\b(?:not|do not|did not)\b/i.test(n.textContent);
+    };
+    if (authors[0] === author) { roles.push('first'); notes.push('原文署名首位。'); }
+    const myFirst = equalNotes.find(n => explicitFirst(n) && participants(n).includes(author));
+    if (myFirst) { roles.push('cofirst'); notes.push('与首位作者关联同一条共同第一作者声明。'); }
+    const uncertainFirst = author.getAttribute('equal-contrib') === 'yes' ||
+      equalNotes.some(n => !participants(n).length || participants(n).includes(author) && !explicitFirst(n)) ||
+      references(author).some(ref => !linked.has(ref));
+    const firstChecked = roles.length > 0 || complete && !uncertainFirst;
+    if (!firstChecked) notes.push('共同第一作者归属仍缺少完整证据。');
+
+    const corrPattern = /\bcorrespond(?:ing author|ence|ing to)|通讯作者|通信作者/i;
+    const corrNotes = noteNodes.filter(n => n.localName === 'corresp' || n.getAttribute('fn-type') === 'corresp' ||
+      corrPattern.test(n.textContent) || n.closest('author-notes') && /@/.test(n.textContent));
+    const labelled = n => n.localName === 'corresp' || n.getAttribute('fn-type') === 'corresp' ||
+      /^\s*[\d*†‡§.,:;-]*\s*(?:(?:for |to whom )?correspondence\b|corresponding authors?\b|通讯作者|通信作者)/i.test(n.textContent);
+    const correspondents = authors.filter(a => a.getAttribute('corresp') === 'yes' ||
+      corrNotes.some(n => participants(n).includes(a) && (labelled(n) || references(a, 'corresp').includes(n.id))));
+    const linkedRoster = correspondents.length > 0 &&
+      authors.every(a => references(a, 'corresp').every(ref => corrNotes.includes(linked.get(ref)))) &&
+      corrNotes.every(n => {
+        const group = participants(n);
+        const emails = new Set((n.textContent.match(/[\w.%+-]+@[\w.-]+\.[a-z]{2,}/gi)||[]).map(s=>s.toLowerCase()));
+        return group.length > 0 && group.every(a=>correspondents.includes(a)) && emails.size <= group.length && !authors.some(a => {
+          if (group.includes(a)) return false;
+          const given = compact(a.querySelector('name > given-names')?.textContent);
+          const family = compact(a.querySelector('name > surname')?.textContent);
+          return given && family && [given+' '+family,family+' '+given].some(name=>norm(n.textContent).includes(norm(name)));
+        });
+      });
+    if (correspondents.includes(author)) {
+      roles.push('corresponding');
+      if (correspondents.length > 1) roles.push('cocorresponding');
+      notes.push('原文通讯标记与本人署名关联。');
+    } else if (complete && linkedRoster) notes.push('原文通讯作者表已完整关联至其他署名人。');
+    return {roles, notes, first: firstChecked, corresponding: roles.includes('corresponding') || complete && linkedRoster};
+  }
+
   async function verify(record, candidate, mode = 'author') {
     if (!candidate || !record) throw new Error('请先选择一条检索记录。');
     const pmcid = await pmcIdentifier(record);
@@ -418,7 +472,7 @@
     if (printedDoi && record.doi && printedDoi !== doiValue(record.doi)) throw new Error('全文 DOI 与当前论文不一致，已停止自动核验。');
     const authors = selectAll(meta,'contrib-group > contrib[contrib-type="author"]').filter(c => !c.parentElement.closest('contrib'));
     const linked = new Map(selectAll(meta,'[id]').map(n => [n.id || n.getAttribute('id'),n]));
-    const verified = {...record, roles:[...record.roles], pmcid, verificationUrl:'https://europepmc.org/articles/' + pmcid};
+    const verified = {...record, roles:[...(record.roles||[])], pmcid, verificationUrl:'https://europepmc.org/articles/' + pmcid};
     let note = '';
     if (orgMode(mode)) {
       const unit = evaluatePrintedUnit(meta, authors, linked, candidate);
@@ -442,46 +496,25 @@
         if (credits.includes("方法设计")) contribution.methodology = true;
         notes.push("原文列给该作者的结构化贡献包括"+credits.join("、")+"。");
       }
-      const roles = new Set();
-      if (authors[0] === author) { roles.add('first'); notes.push('署名表列为第一位。'); }
-      const corr = authors.filter(a => a.getAttribute('corresp') === 'yes' || references(a, 'corresp').some(id => linked.get(id)?.localName === 'corresp'));
-      if (corr.includes(author)) {
-        roles.add('corresponding');
-        if (corr.length > 1) roles.add('cocorresponding');
-        notes.push('原文标出' + corr.length + '位通讯作者。');
-      }
-      // Some footnotes explicitly state shared first authorship, others refer to equal supervision.
-      // Treat only a linked, unambiguous first-authorship statement as proof of co-first status.
-      const equal = references(author).map(id => linked.get(id)).filter(n => n?.localName === 'fn');
-      const firstNote = equal.find(n => {
-        const words = compact(n.textContent);
-        const participants = authors.filter(a => references(a).includes(n.getAttribute('id')));
-        return participants.length >= 2 && participants.includes(authors[0]) &&
-          /\b(?:co[- ]?first authors?(?:hip)?|(?:share[ds]?|shared|joint)\s+(?:the\s+)?first authorship|joint first authors?)\b/i.test(words) &&
-          !/\b(?:not|do not|did not)\b/i.test(words);
-      });
-      if (firstNote) {
-        roles.add('cofirst');
-        const quote = compact(firstNote.textContent);
-        notes.push('所链接的贡献脚注：“' + (quote.length > 140 ? quote.slice(0,140) + '…' : quote) + '”。');
-      }
-      // Preserve separately sourced positive correspondence, but label its provenance explicitly.
-      if (!roles.has('corresponding') && record.roles.includes('corresponding')) {
-        roles.add('corresponding');
-        if (record.roles.includes('cocorresponding')) roles.add('cocorresponding');
-        notes.push('通讯身份来自 OpenAlex，全文结构化署名未能另行确认。');
-      }
-      if (!firstNote) {
-        const equalOnly = author.getAttribute('equal-contrib') === 'yes' || equal.some(n => /contribut\w*\s+equally|equal\s+contribut/i.test(n.textContent));
-        notes.push(equalOnly ? '原文存在同等贡献标记，具体是否共同第一作者仍需人工核对。' : '未检出指向该作者的明确共同第一作者声明。');
-      }
-      verified.roles = [...roles];
-      // Positive roles can be counted even when another contribution is still unresolved.
-      verified.roleUnknown = !roles.has('cofirst') || !roles.has('cocorresponding');
+      if (!record.review || record.review.identityOnly) {
+        const printed = printedAuthorRoles(meta, authors, author, linked, record);
+        const roles = new Set(verified.roles), known = {...record.roleKnown};
+        for (const key of ['first','corresponding']) {
+          const group = [key,'co'+key], oldPositive = group.some(r=>roles.has(r));
+          const oldKnown = record.roleKnown?.[key] ?? (record.roleUnknown === false);
+          if (!oldKnown || oldPositive) for (const role of printed.roles) if (group.includes(role)) roles.add(role);
+          known[key] = Boolean(oldKnown || oldPositive || printed[key]);
+        }
+        verified.roles = [...roles]; verified.roleKnown = known;
+        verified.roleUnknown = !(known.first && known.corresponding);
+        if (!verified.roleEvidenceUrl) verified.roleEvidenceUrl = verified.verificationUrl;
+        notes.push(...printed.notes);
+      } else notes.push('保留已人工核定的署名结果。');
       note = notes.join(' ');
     }
-    verified.source = record.source + ' + Europe PMC 原文';
-    verified.evidence = pmcid + ' · ' + note + ' 原文：' + verified.verificationUrl;
+    if (!(record.source||'').includes('Europe PMC 原文')) verified.source = [record.source,'Europe PMC 原文'].filter(Boolean).join(' + ');
+    const citation = pmcid + ' · ' + note + ' 原文：' + verified.verificationUrl;
+    if (!(record.evidence||'').includes(citation)) verified.evidence = [record.evidence,citation].filter(Boolean).join(' ');
     return verified;
   }
 

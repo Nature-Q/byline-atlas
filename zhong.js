@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  // Values from the same JCR data year are comparable across these three records.
+  // Keep metrics tied to their data year and a traceable record in the catalogue.
   const year = 2025;
   const cardiff = "Cardiff University";
   const orca = "https://orca.cardiff.ac.uk/view/cardiffauthors/A2665745X.html";
@@ -29,7 +29,9 @@
       cas: {year, category: "工程技术（大类）", quartile: 3, source: "https://www.booksci.cn/journal/50345.htm"},
       jcr: [{category: "制造工程", quartile: 2}, {category: "自动化与控制系统", quartile: 2}],
       jcrSource: "https://www.sci365.cn/journals/international-journal-of-advanced-manufacturing-technology-02683768/"
-    }
+    },
+    ...(window.AtlasHealthJournals || []),
+    ...(window.AtlasHealthJournalsExtra || [])
   ];
   const normalTitle = value => String(value || "").normalize("NFKC").toLowerCase().trim().replace(/^the\s+/, "").replace(/\s+/g, " ");
   const normalIssn = value => String(value || "").replace(/[-\s]/g, "").toUpperCase();
@@ -39,12 +41,12 @@
     const ids = new Set(supplied.map(normalIssn).filter(Boolean));
     const title = normalTitle(record.journal);
     const matches = journals.filter(j => j.issn.some(id => ids.has(normalIssn(id))));
-    const byTitle = journals.find(j => normalTitle(j.journal) === title);
+    const byTitle = journals.find(j => [j.journal, ...(j.aliases || [])].some(name => normalTitle(name) === title));
     if (!ids.size) return byTitle || null;
     return matches.length === 1 && (!byTitle || byTitle === matches[0]) ? matches[0] : null;
   }
   const rankRows = journals.flatMap(journal => [
-    {system: "CAS", ...journal.cas}, ...journal.jcr.map(q => ({system: "JCR", year, source: journal.jcrSource, ...q}))
+    ...(journal.cas ? [{system: "CAS", ...journal.cas}] : []), ...journal.jcr.map(q => ({system: "JCR", year, source: journal.jcrSource, ...q}))
   ].map(q => ({...q, journal: journal.journal, issn: journal.issn[0]})));
   window.AtlasJournals = {lookup, year, journals, ranks: rankRows};
 
