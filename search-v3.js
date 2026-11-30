@@ -67,6 +67,7 @@
   const providerLabel={openalex:"OpenAlex",epmc:"Europe PMC",orcid:"ORCID",dblp:"DBLP",s2:"Semantic Scholar",bibliographic:"署名检索",scholar:"Google Scholar"};
   function snapshotFor(c){
     if(c.snapshotKey==="ning-main")return window.AtlasNingV6?.scope();
+    if(c.snapshotKey==="hang-pku-osaka")return window.AtlasHangV7?.scope();
     if(c.snapshotKey==="he-mit")return window.AtlasLibraryCaseV5?.scope();
     if(c.snapshotKey==="zhong-cardiff" && window.AtlasZhong){
       const z=window.AtlasZhong; return {name:z.name,affiliation:z.affiliation,candidate:c,records:structuredClone(z.records),source:z.source,note:z.note};
@@ -84,6 +85,8 @@
     };
     const isNing=id==="lbW7-5sAAAAJ"||["ning kang","kang ning","康宁","康寧"].includes(q);
     if(isNing)include(window.AtlasNingV6?.scope(),"ning-main",["Ning Kang","Kang Ning","康宁","康寧"]);
+    const hangNames=["hang an","an hang","安航"];
+    if(!id&&hangNames.includes(q))include(window.AtlasHangV7?.scope(),"hang-pku-osaka",hangNames);
     if(id==="DhtAFkwAAAAJ"||["kaiming he","he kaiming","何恺明","何愷明"].includes(q))include(window.AtlasLibraryCaseV5?.scope(),"he-mit",["He Kaiming","何恺明","何愷明"]);
     if(!id&&["zhihao zhong","zhong zhihao","钟志豪","鍾志豪"].includes(q)&&window.AtlasZhong){
       const z=window.AtlasZhong;matches.push({id:"zhong-cardiff",provider:"catalog",snapshotKey:"zhong-cardiff",name:z.name,affiliation:z.affiliation,affiliationHint:"Cardiff University",snapshotCount:z.records.length,sourceNames:["Cardiff 机构目录"]});
@@ -98,7 +101,10 @@
       const ids=keys(c),idx=existing.findIndex(prior=>keys(prior).some(k=>ids.includes(k)));
       if(idx<0)existing.push(c);
       else {
-        const prior=existing[idx], richer=Object.fromEntries(Object.entries(c).filter(([,v])=>v!=null&&v!==""));
+        const prior=existing[idx];
+        // The public Hang An aggregations also contain a different ORCID. Keep this verified profile's own identifiers.
+        if(prior.snapshotKey==="hang-pku-osaka")continue;
+        const richer=Object.fromEntries(Object.entries(c).filter(([,v])=>v!=null&&v!==""));
         existing[idx]=prior.snapshotKey?{...richer,...prior,providerIds:{...richer.providerIds,...prior.providerIds}}:{...prior,...richer};
       }
     }
@@ -271,7 +277,7 @@
       draft=emptyDraft(c,yr);importText="";scholarUrl="";filter="all";page=0;reviewRow=null;
       attachMode=false;proposed=null;candidates=[];
     }
-    async function lookup(form){
+    async function lookup(form,sharedOrcid=""){
       query=form.elements.person.value.trim();unit=form.elements.org.value.trim();year=form.elements.year.value;
       if(!query) return post("请输入学者姓名或公开作者主页。",true);
       cancelSearch();paperController?.abort();loading=false;
@@ -282,6 +288,10 @@
       const current=()=>attempt===run&&active(root)&&!controller.signal.aborted;
       post("");
       try {
+        if(sharedOrcid&&!attachMode){
+          const match=candidates.find(c=>c.snapshotKey&&orcid(c)===sharedOrcid);
+          if(match)return selectCandidate(match);
+        }
         if(identifier&&!attachMode){
           const seed=candidates.find(c=>c.scholarId===directScholar);
           if(seed)return selectCandidate(seed);
@@ -659,9 +669,19 @@
     });
     if(boundScholar(draft) && !scholarUrl)scholarUrl=scholarAPI().canonicalProfile(boundScholar(draft));
     draw();
-    const shared=new URL(location.href).searchParams.get("q")?.trim().slice(0,600);
-    if(shared && shared!==lastSharedQuery){lastSharedQuery=shared;find.elements.person.value=shared;find.elements.org.value="";find.elements.year.value="";lookup(find);}
-    return ()=>{if(latestMount===root){cancelSearch();paperController?.abort();latestMount=null;run++;loading=false;scholarBusy=false;liveReading=false;}};
+    function openSharedSearch(){
+      const params=new URL(location.href).searchParams, name=params.get("q")?.trim().slice(0,600);
+      if(!name){lastSharedQuery="";return;}
+      const rawOrcid=(params.get("orcid")||"").trim().toUpperCase();
+      const id=/^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/.test(rawOrcid)?rawOrcid:"";
+      const key=JSON.stringify([name,id]);
+      if(key===lastSharedQuery&&(!id||draft&&orcid(draft.candidate)===id))return;
+      lastSharedQuery=key;attachMode=false;find.elements.person.value=name;find.elements.org.value="";find.elements.year.value="";
+      lookup(find,id);
+    }
+    openSharedSearch();
+    window.addEventListener("popstate",openSharedSearch);
+    return ()=>{window.removeEventListener("popstate",openSharedSearch);if(latestMount===root){cancelSearch();paperController?.abort();latestMount=null;run++;loading=false;scholarBusy=false;liveReading=false;}};
   }
   function prefill(name,affiliation=""){
     query=String(name||"").trim().slice(0,200);
